@@ -87,8 +87,8 @@ Rules:
 
 **Qahtan (`feat/shipper-side`)**
 
-- [ ] Loads: `POST /loads`, `GET /loads/mine`, `GET /loads/:id` (5.5)
-- [ ] Matching: `GET /loads/:id/matches` (rules in contract 3.2)
+- [x] Loads: `POST /loads`, `GET /loads/mine`, `GET /loads/:id` (5.5)
+- [x] Matching: `GET /loads/:id/matches` (rules in contract 3.2)
 - [ ] Requests: `POST /requests`, `GET /requests/mine`, `GET /requests/incoming`, `GET /requests/:id` (5.6)
 - [ ] Accept/reject `PATCH /requests/:id` (re-check capacity atomically), `POST /requests/:id/cancel`
 - [ ] Deliver `POST /requests/:id/deliver` (5 wrong codes / 15 min → 429)
