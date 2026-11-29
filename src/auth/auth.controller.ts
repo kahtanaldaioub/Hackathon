@@ -5,25 +5,21 @@ import {
   HttpCode,
   HttpStatus,
   Post,
-  Req,
   UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import type { Request } from 'express';
 import { AuthService } from './auth.service.js';
-import type { AccessTokenPayload } from './auth.types.js';
+import { CurrentUser } from './current-user.decorator.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 
-interface AuthenticatedRequest extends Request {
-  user: AccessTokenPayload;
-}
-
 /** Password guessing protection: few attempts per minute per IP. */
 const SIGN_IN_LIMIT = { default: { limit: 5, ttl: 60_000 } };
 
+@ApiTags('auth')
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
@@ -56,8 +52,9 @@ export class AuthController {
 
   /** The signed-in user's profile (contract 5.1). */
   @Get('me')
+  @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  me(@Req() request: AuthenticatedRequest) {
-    return this.authService.me(request.user.sub);
+  me(@CurrentUser('sub') userId: string) {
+    return this.authService.me(userId);
   }
 }

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { createObserveModule } from '@nestjs/observe';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import adminConfig from './config/admin.config.js';
@@ -49,6 +50,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         serviceId: config.getOrThrow<string>('observe.serviceId'),
       }),
     }),
+    // Runs @Cron jobs (e.g. RequestsModule's StaleRequestsJob).
+    ScheduleModule.forRoot(),
     CommonModule,
     HealthModule,
     UsersModule,

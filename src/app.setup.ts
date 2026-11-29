@@ -1,11 +1,12 @@
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 
 /**
  * HTTP-level setup shared by main.ts and the e2e tests, so both run the API
- * exactly the same way: the /api prefix, security headers and CORS.
+ * exactly the same way: the /api prefix, security headers, CORS and Swagger.
  */
 export function configureApp(app: INestApplication): void {
   const config = app.get(ConfigService);
@@ -26,4 +27,37 @@ export function configureApp(app: INestApplication): void {
     allowedHeaders: ['Content-Type', 'Authorization'],
     maxAge: 600,
   });
+
+  if (config.get<boolean>('app.swaggerEnabled')) {
+    setupSwagger(app);
+  }
+}
+
+/**
+ * Swagger UI at /api/docs and the raw OpenAPI JSON at /api/docs-json.
+ * docs/API_CONTRACT.md stays the source of truth for business rules and
+ * error codes; this page is for trying the endpoints.
+ */
+function setupSwagger(app: INestApplication): void {
+  const document = new DocumentBuilder()
+    .setTitle('Route-Matching Freight API')
+    .setDescription(
+      'Matches agricultural loads with trucks already travelling the ' +
+        'Latakia → Damascus corridor. Business rules and error codes: ' +
+        'docs/API_CONTRACT.md. Sign in with POST /api/auth/login, then ' +
+        'paste the accessToken in "Authorize".',
+    )
+    .setVersion('0.2')
+    .addBearerAuth()
+    .build();
+
+  SwaggerModule.setup(
+    'docs',
+    app,
+    () => SwaggerModule.createDocument(app, document),
+    {
+      useGlobalPrefix: true,
+      swaggerOptions: { persistAuthorization: true },
+    },
+  );
 }
