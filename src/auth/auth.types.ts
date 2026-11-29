@@ -26,5 +26,7 @@ export interface TokenPair {
     id: string;
     email: string;
     role: UserRole;
+    name: string;
+    phone: string | null;
   };
 }

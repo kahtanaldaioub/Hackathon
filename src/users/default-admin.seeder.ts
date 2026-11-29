@@ -48,6 +48,7 @@ export class DefaultAdminSeeder implements OnApplicationBootstrap {
         email,
         passwordHash: await hashPassword(password),
         role: UserRole.ADMIN,
+        name: 'Admin',
       });
       this.logger.log('Created the default admin account');
     } catch (error) {

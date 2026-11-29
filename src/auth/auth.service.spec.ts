@@ -20,6 +20,7 @@ describe('AuthService', () => {
       email,
       passwordHash: await hashPassword(password),
       role: UserRole.ADMIN,
+      name: 'Admin',
     };
     const userQuery = {
       select: vi.fn().mockReturnThis(),
@@ -129,23 +130,32 @@ describe('AuthService', () => {
     await module.close();
   });
 
-  it('registers a regular user and issues a token pair', async () => {
+  it('registers a shipper with name and phone and issues a token pair', async () => {
     const { authService, module, sessionsModel, usersModel } =
       await createService();
 
     const result = await authService.register({
       email: ' NewUser@example.com ',
       password: 'a-secure-password',
+      name: 'Um Ahmad',
+      phone: '+963933111222',
+      role: UserRole.SHIPPER,
     });
 
     expect(usersModel.create).toHaveBeenCalledWith(
       expect.objectContaining({
         email: 'newuser@example.com',
         passwordHash: expect.any(String),
-        role: UserRole.USER,
+        role: UserRole.SHIPPER,
+        name: 'Um Ahmad',
+        phone: '+963933111222',
       }),
     );
-    expect(result.user.role).toBe(UserRole.USER);
+    expect(result.user).toMatchObject({
+      role: UserRole.SHIPPER,
+      name: 'Um Ahmad',
+      phone: '+963933111222',
+    });
     expect(sessionsModel.create).toHaveBeenCalledOnce();
     await module.close();
   });
@@ -154,9 +164,17 @@ describe('AuthService', () => {
     const { authService, module, usersModel } = await createService();
     usersModel.create.mockRejectedValue({ code: 11000 });
 
-    await expect(authService.register({ email, password })).rejects.toThrow(
-      'Email is already registered',
-    );
+    await expect(
+      authService.register({
+        email,
+        password,
+        name: 'Abu Khaled',
+        phone: '+963912345678',
+        role: UserRole.DRIVER,
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'EMAIL_TAKEN' }),
+    });
     await module.close();
   });
 

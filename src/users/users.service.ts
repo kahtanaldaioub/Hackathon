@@ -15,7 +15,11 @@ export interface PublicUser {
   id: string;
   email: string;
   role: UserRole;
+  name: string;
+  phone: string | null;
 }
+
+const PUBLIC_FIELDS = '_id email role name phone';
 
 @Injectable()
 export class UsersService {
@@ -26,7 +30,9 @@ export class UsersService {
       const user = await this.users.create({
         email: createUserDto.email.trim().toLowerCase(),
         passwordHash: await hashPassword(createUserDto.password),
-        role: createUserDto.role ?? UserRole.USER,
+        role: createUserDto.role,
+        name: createUserDto.name,
+        phone: createUserDto.phone,
       });
       return toPublicUser(user);
     } catch (error) {
@@ -38,14 +44,14 @@ export class UsersService {
   }
 
   async findAll(): Promise<PublicUser[]> {
-    const users = await this.users.find().select('_id email role').exec();
+    const users = await this.users.find().select(PUBLIC_FIELDS).exec();
     return users.map(toPublicUser);
   }
 
   async findOne(id: string): Promise<PublicUser> {
     const user = await this.users
       .findById(toObjectId(id))
-      .select('_id email role')
+      .select(PUBLIC_FIELDS)
       .exec();
     if (!user) {
       throw new NotFoundException('User not found');
@@ -58,6 +64,8 @@ export class UsersService {
       email?: string;
       passwordHash?: string;
       role?: UserRole;
+      name?: string;
+      phone?: string;
     } = {};
     if (updateUserDto.email !== undefined) {
       updates.email = updateUserDto.email.trim().toLowerCase();
@@ -67,6 +75,12 @@ export class UsersService {
     }
     if (updateUserDto.role !== undefined) {
       updates.role = updateUserDto.role;
+    }
+    if (updateUserDto.name !== undefined) {
+      updates.name = updateUserDto.name;
+    }
+    if (updateUserDto.phone !== undefined) {
+      updates.phone = updateUserDto.phone;
     }
 
     try {
@@ -79,7 +93,7 @@ export class UsersService {
             runValidators: true,
           },
         )
-        .select('_id email role')
+        .select(PUBLIC_FIELDS)
         .exec();
       if (!user) {
         throw new NotFoundException('User not found');
@@ -113,6 +127,8 @@ function toPublicUser(user: UserDocument): PublicUser {
     id: user._id.toString(),
     email: user.email,
     role: user.role,
+    name: user.name,
+    phone: user.phone ?? null,
   };
 }
 

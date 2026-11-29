@@ -1,9 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  ConflictException,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { JwtService } from '@nestjs/jwt';
@@ -11,13 +7,10 @@ import { Types, type Model } from 'mongoose';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { AuthSession } from './schemas/auth.schema.js';
-import {
-  User,
-  UserRole,
-  type UserDocument,
-} from '../users/schemas/user.schema.js';
+import { User, type UserDocument } from '../users/schemas/user.schema.js';
 import { hashPassword, verifyPassword } from './password-hasher.js';
 import { RefreshTokenPayload, TokenPair } from './auth.types.js';
+import { businessError, ErrorCode } from '../common/errors.js';
 
 const JWT_ISSUER = 'nest-setup';
 const JWT_AUDIENCE = 'nest-setup-api';
@@ -38,11 +31,17 @@ export class AuthService {
       user = await this.users.create({
         email: credentials.email.trim().toLowerCase(),
         passwordHash: await hashPassword(credentials.password),
-        role: UserRole.USER,
+        role: credentials.role,
+        name: credentials.name,
+        phone: credentials.phone,
       });
     } catch (error) {
       if (isDuplicateKeyError(error)) {
-        throw new ConflictException('Email is already registered');
+        throw businessError(
+          HttpStatus.CONFLICT,
+          ErrorCode.EMAIL_TAKEN,
+          'Email is already registered',
+        );
       }
       throw error;
     }
@@ -221,6 +220,8 @@ export class AuthService {
         id: user._id.toString(),
         email: user.email,
         role: user.role,
+        name: user.name,
+        phone: user.phone ?? null,
       },
     };
   }
