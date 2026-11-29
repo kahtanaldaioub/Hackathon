@@ -9,9 +9,19 @@ import { vi } from 'vitest';
 import { AppModule } from './../src/app.module.js';
 import { AuthSession } from './../src/auth/schemas/auth.schema.js';
 import { User, UserRole } from './../src/users/schemas/user.schema.js';
+import { City } from './../src/database/schemas/city.schema.js';
+import { Load } from './../src/database/schemas/load.schema.js';
+import { Rating } from './../src/database/schemas/rating.schema.js';
+import { TransportRequest } from './../src/database/schemas/request.schema.js';
+import { Trip } from './../src/database/schemas/trip.schema.js';
+import { Truck } from './../src/database/schemas/truck.schema.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
+  const cities = [
+    { id: 'c0', name: 'اللاذقية', nameEn: 'Latakia', corridorOrder: 0 },
+    { id: 'c1', name: 'جبلة', nameEn: 'Jableh', corridorOrder: 1 },
+  ];
 
   beforeEach(async () => {
     vi.stubEnv('MONGODB_URI', 'mongodb://127.0.0.1:27017/nest-setup-test');
@@ -35,6 +45,16 @@ describe('AppController (e2e)', () => {
       close: vi.fn().mockResolvedValue(undefined),
     };
     const authSessionModel = {};
+    const cityModel = {
+      deleteMany: vi.fn().mockReturnValue({
+        exec: vi.fn().mockResolvedValue({ deletedCount: 0 }),
+      }),
+      bulkWrite: vi.fn().mockResolvedValue({}),
+      find: vi.fn().mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
+        exec: vi.fn().mockResolvedValue(cities),
+      }),
+    };
 
     const moduleBuilder = Test.createTestingModule({
       imports: [AppModule],
@@ -47,6 +67,18 @@ describe('AppController (e2e)', () => {
     moduleBuilder
       .overrideProvider(getModelToken(AuthSession.name))
       .useValue(authSessionModel);
+    moduleBuilder
+      .overrideProvider(getModelToken(City.name))
+      .useValue(cityModel);
+    for (const name of [
+      Truck.name,
+      Trip.name,
+      Load.name,
+      TransportRequest.name,
+      Rating.name,
+    ]) {
+      moduleBuilder.overrideProvider(getModelToken(name)).useValue({});
+    }
 
     const moduleFixture: TestingModule = await moduleBuilder.compile();
     app = moduleFixture.createNestApplication();
@@ -70,12 +102,20 @@ describe('AppController (e2e)', () => {
     expect(response.body.details.database.status).toBe('up');
   });
 
+  it('lists corridor cities without an access token', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/cities')
+      .expect(200);
+
+    expect(response.body).toEqual(cities);
+  });
+
   it('requires an access token for user management', () => {
     return request(app.getHttpServer()).get('/api/users').expect(401);
   });
 
   it('rejects regular users from user management', async () => {
-    const accessToken = await createAccessToken(UserRole.USER);
+    const accessToken = await createAccessToken(UserRole.SHIPPER);
 
     await request(app.getHttpServer())
       .get('/api/users')

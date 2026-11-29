@@ -4,7 +4,8 @@ The contract between the frontend and the NestJS + MongoDB backend. Both sides
 build against this file. Anything not written here is not part of the MVP;
 change this file first (in a PR the team sees) before changing behavior.
 
-- **Version:** 0.1 (MVP, one corridor)
+- **Version:** 0.2 (MVP, one corridor)
+- **Corridor:** اللاذقية Latakia → جبلة Jableh → بانياس Baniyas → طرطوس Tartus → حمص Homs → دمشق Damascus
 - **Base URL:** `http://localhost:3000/api` (the app already uses the `/api` prefix)
 - **Format:** JSON in, JSON out, `Content-Type: application/json`
 
@@ -54,7 +55,7 @@ machine-readable `code` for business errors:
   "statusCode": 409,
   "error": "Conflict",
   "code": "CAPACITY_EXCEEDED",
-  "message": "Only 300 kg left between Homs and Hama",
+  "message": "Only 300 kg left between Tartus and Homs",
   "timestamp": "2026-12-01T06:00:00.000Z",
   "path": "/api/requests"
 }
@@ -174,25 +175,25 @@ These shapes are reused by several endpoints.
 ### `City`
 
 ```json
-{ "id": "6750c1...", "name": "حمص", "nameEn": "Homs", "corridorOrder": 1 }
+{ "id": "6750c3...", "name": "طرطوس", "nameEn": "Tartus", "corridorOrder": 3 }
 ```
 
 ### `Stop`
 
 ```json
-{ "id": "6750d2...", "order": 1, "cityId": "6750c1...", "cityName": "حمص", "expectedTime": "2026-12-01T08:00:00.000Z" }
+{ "id": "6750d2...", "order": 1, "cityId": "6750c3...", "cityName": "طرطوس", "expectedTime": "2026-12-01T07:30:00.000Z" }
 ```
 
 ### `Segment`
 
 ```json
-{ "fromOrder": 1, "toOrder": 2, "fromCityName": "حمص", "toCityName": "حماة", "usedKg": 1200, "remainingKg": 300 }
+{ "fromOrder": 1, "toOrder": 2, "fromCityName": "طرطوس", "toCityName": "حمص", "usedKg": 1200, "remainingKg": 300 }
 ```
 
 ### `Truck`
 
 ```json
-{ "id": "6750b1...", "type": "covered", "capacityKg": 1500, "plateNumber": "دمشق 123456" }
+{ "id": "6750b1...", "type": "covered", "capacityKg": 1500, "plateNumber": "اللاذقية 123456" }
 ```
 
 ### `Trip`
@@ -202,22 +203,22 @@ These shapes are reused by several endpoints.
   "id": "6750e1...",
   "status": "scheduled",
   "driver": { "id": "6750a2...", "name": "Abu Khaled", "phone": null, "ratingAvg": 4.6, "ratingCount": 12 },
-  "truck": { "id": "6750b1...", "type": "covered", "capacityKg": 1500, "plateNumber": "دمشق 123456" },
+  "truck": { "id": "6750b1...", "type": "covered", "capacityKg": 1500, "plateNumber": "اللاذقية 123456" },
   "capacityKg": 1500,
   "pricePerKg": 150,
   "stops": [
-    { "id": "6750d1...", "order": 0, "cityId": "6750c0...", "cityName": "دمشق", "expectedTime": "2026-12-01T06:00:00.000Z" },
-    { "id": "6750d2...", "order": 1, "cityId": "6750c1...", "cityName": "حمص",  "expectedTime": "2026-12-01T08:00:00.000Z" },
-    { "id": "6750d3...", "order": 2, "cityId": "6750c2...", "cityName": "حماة", "expectedTime": "2026-12-01T09:00:00.000Z" },
-    { "id": "6750d4...", "order": 3, "cityId": "6750c3...", "cityName": "حلب",  "expectedTime": "2026-12-01T11:30:00.000Z" }
+    { "id": "6750d1...", "order": 0, "cityId": "6750c0...", "cityName": "اللاذقية", "expectedTime": "2026-12-01T06:00:00.000Z" },
+    { "id": "6750d2...", "order": 1, "cityId": "6750c3...", "cityName": "طرطوس",   "expectedTime": "2026-12-01T07:30:00.000Z" },
+    { "id": "6750d3...", "order": 2, "cityId": "6750c4...", "cityName": "حمص",     "expectedTime": "2026-12-01T09:00:00.000Z" },
+    { "id": "6750d4...", "order": 3, "cityId": "6750c5...", "cityName": "دمشق",    "expectedTime": "2026-12-01T11:00:00.000Z" }
   ],
   "segments": [
-    { "fromOrder": 0, "toOrder": 1, "fromCityName": "دمشق", "toCityName": "حمص", "usedKg": 0,    "remainingKg": 1500 },
-    { "fromOrder": 1, "toOrder": 2, "fromCityName": "حمص",  "toCityName": "حماة", "usedKg": 500, "remainingKg": 1000 },
-    { "fromOrder": 2, "toOrder": 3, "fromCityName": "حماة", "toCityName": "حلب",  "usedKg": 0,    "remainingKg": 1500 }
+    { "fromOrder": 0, "toOrder": 1, "fromCityName": "اللاذقية", "toCityName": "طرطوس", "usedKg": 0,   "remainingKg": 1500 },
+    { "fromOrder": 1, "toOrder": 2, "fromCityName": "طرطوس",   "toCityName": "حمص",   "usedKg": 500, "remainingKg": 1000 },
+    { "fromOrder": 2, "toOrder": 3, "fromCityName": "حمص",     "toCityName": "دمشق",  "usedKg": 0,   "remainingKg": 1500 }
   ],
   "originCityId": "6750c0...",
-  "destinationCityId": "6750c3...",
+  "destinationCityId": "6750c5...",
   "departureTime": "2026-12-01T06:00:00.000Z",
   "returnOfTripId": null,
   "createdAt": "2026-11-30T18:00:00.000Z",
@@ -237,10 +238,10 @@ These shapes are reused by several endpoints.
   "owner": { "id": "6750a3...", "name": "Um Ahmad", "phone": null, "ratingAvg": null, "ratingCount": 0 },
   "productType": "tomatoes",
   "weightKg": 800,
-  "pickupCityId": "6750c1...",
-  "pickupCityName": "حمص",
-  "dropoffCityId": "6750c2...",
-  "dropoffCityName": "حماة",
+  "pickupCityId": "6750c3...",
+  "pickupCityName": "طرطوس",
+  "dropoffCityId": "6750c4...",
+  "dropoffCityName": "حمص",
   "readyTime": "2026-12-01T07:00:00.000Z",
   "notes": "Boxes, keep in shade",
   "activeRequestId": null,
@@ -259,8 +260,8 @@ These shapes are reused by several endpoints.
   "tripId": "6750e1...",
   "productType": "tomatoes",
   "weightKg": 800,
-  "pickupStop":  { "id": "6750d2...", "order": 1, "cityId": "6750c1...", "cityName": "حمص",  "expectedTime": "2026-12-01T08:00:00.000Z" },
-  "dropoffStop": { "id": "6750d3...", "order": 2, "cityId": "6750c2...", "cityName": "حماة", "expectedTime": "2026-12-01T09:00:00.000Z" },
+  "pickupStop":  { "id": "6750d2...", "order": 1, "cityId": "6750c3...", "cityName": "طرطوس", "expectedTime": "2026-12-01T07:30:00.000Z" },
+  "dropoffStop": { "id": "6750d3...", "order": 2, "cityId": "6750c4...", "cityName": "حمص",   "expectedTime": "2026-12-01T09:00:00.000Z" },
   "pricePerKg": 150,
   "totalPrice": 120000,
   "driver":  { "id": "6750a2...", "name": "Abu Khaled", "phone": "+963912345678", "ratingAvg": 4.6, "ratingCount": 12 },
@@ -349,10 +350,12 @@ The corridor cities, sorted by `corridorOrder`. Seeded, read-only in the MVP.
 
 ```json
 [
-  { "id": "6750c0...", "name": "دمشق", "nameEn": "Damascus", "corridorOrder": 0 },
-  { "id": "6750c1...", "name": "حمص",  "nameEn": "Homs",     "corridorOrder": 1 },
-  { "id": "6750c2...", "name": "حماة", "nameEn": "Hama",     "corridorOrder": 2 },
-  { "id": "6750c3...", "name": "حلب",  "nameEn": "Aleppo",   "corridorOrder": 3 }
+  { "id": "6750c0...", "name": "اللاذقية", "nameEn": "Latakia",  "corridorOrder": 0 },
+  { "id": "6750c1...", "name": "جبلة",    "nameEn": "Jableh",   "corridorOrder": 1 },
+  { "id": "6750c2...", "name": "بانياس",  "nameEn": "Baniyas",  "corridorOrder": 2 },
+  { "id": "6750c3...", "name": "طرطوس",   "nameEn": "Tartus",   "corridorOrder": 3 },
+  { "id": "6750c4...", "name": "حمص",     "nameEn": "Homs",     "corridorOrder": 4 },
+  { "id": "6750c5...", "name": "دمشق",    "nameEn": "Damascus", "corridorOrder": 5 }
 ]
 ```
 
@@ -361,7 +364,7 @@ The corridor cities, sorted by `corridorOrder`. Seeded, read-only in the MVP.
 #### `POST /trucks` (driver)
 
 ```json
-{ "type": "covered", "capacityKg": 1500, "plateNumber": "دمشق 123456" }
+{ "type": "covered", "capacityKg": 1500, "plateNumber": "اللاذقية 123456" }
 ```
 
 - `capacityKg`: integer, 100 to 40000.
@@ -382,9 +385,9 @@ The corridor cities, sorted by `corridorOrder`. Seeded, read-only in the MVP.
   "pricePerKg": 150,
   "stops": [
     { "cityId": "6750c0...", "expectedTime": "2026-12-01T06:00:00.000Z" },
-    { "cityId": "6750c1...", "expectedTime": "2026-12-01T08:00:00.000Z" },
-    { "cityId": "6750c2...", "expectedTime": "2026-12-01T09:00:00.000Z" },
-    { "cityId": "6750c3...", "expectedTime": "2026-12-01T11:30:00.000Z" }
+    { "cityId": "6750c3...", "expectedTime": "2026-12-01T07:30:00.000Z" },
+    { "cityId": "6750c4...", "expectedTime": "2026-12-01T09:00:00.000Z" },
+    { "cityId": "6750c5...", "expectedTime": "2026-12-01T11:00:00.000Z" }
   ],
   "returnOfTripId": null
 }
@@ -436,8 +439,8 @@ requests and returns their loads to `open`.
 {
   "productType": "tomatoes",
   "weightKg": 800,
-  "pickupCityId": "6750c1...",
-  "dropoffCityId": "6750c2...",
+  "pickupCityId": "6750c3...",
+  "dropoffCityId": "6750c4...",
   "readyTime": "2026-12-01T07:00:00.000Z",
   "notes": "Boxes, keep in shade"
 }
@@ -470,8 +473,8 @@ Runs the matching rules from section 3.2.
 [
   {
     "trip": { "...": "Trip, driver.phone is null" },
-    "pickupStop":  { "id": "6750d2...", "order": 1, "cityId": "6750c1...", "cityName": "حمص",  "expectedTime": "2026-12-01T08:00:00.000Z" },
-    "dropoffStop": { "id": "6750d3...", "order": 2, "cityId": "6750c2...", "cityName": "حماة", "expectedTime": "2026-12-01T09:00:00.000Z" },
+    "pickupStop":  { "id": "6750d2...", "order": 1, "cityId": "6750c3...", "cityName": "طرطوس", "expectedTime": "2026-12-01T07:30:00.000Z" },
+    "dropoffStop": { "id": "6750d3...", "order": 2, "cityId": "6750c4...", "cityName": "حمص",   "expectedTime": "2026-12-01T09:00:00.000Z" },
     "remainingCapacityKg": 1000,
     "pricePerKg": 150,
     "totalPrice": 120000,
@@ -604,7 +607,7 @@ occupancy.
    `throw new ConflictException({ statusCode: 409, error: 'Conflict', code: 'CAPACITY_EXCEEDED', message: '...' })`.
 6. Suggested modules: `cities`, `trucks`, `trips` (stops embedded as an array inside the trip document), `loads`, `requests`, `ratings`, `stats`.
 7. Accepting a request must re-check capacity inside the same operation, so two drivers' accepts (or two clicks) can't overbook a segment.
-8. Seed script for the demo: the 4 cities, 2 drivers with trucks, 2 shippers, 3 scheduled trips (one of them a return trip) and a few delivered requests so `/stats/corridor` shows real numbers. Demo passwords live in the seed file, not in this document.
+8. Seed script for the demo: the 6 corridor cities, 2 drivers with trucks, 2 shippers, 3 scheduled trips (one of them a return trip) and a few delivered requests so `/stats/corridor` shows real numbers. Demo passwords live in the seed file, not in this document.
 
 ## 7. Frontend notes
 

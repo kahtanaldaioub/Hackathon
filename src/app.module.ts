@@ -13,6 +13,17 @@ import { CommonModule } from './common/common.module.js';
 import { UsersModule } from './users/users.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { HealthModule } from './health/health.module.js';
+import { ModelsModule } from './database/models.module.js';
+import { CitiesModule } from './cities/cities.module.js';
+import { SeedModule } from './seed/seed.module.js';
+// Muhyar (driver side)
+import { TrucksModule } from './trucks/trucks.module.js';
+import { TripsModule } from './trips/trips.module.js';
+import { RatingsModule } from './ratings/ratings.module.js';
+import { StatsModule } from './stats/stats.module.js';
+// Qahtan (shipper side)
+import { LoadsModule } from './loads/loads.module.js';
+import { RequestsModule } from './requests/requests.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -42,6 +53,15 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     HealthModule,
     UsersModule,
     AuthModule,
+    ModelsModule,
+    CitiesModule,
+    SeedModule,
+    TrucksModule,
+    TripsModule,
+    RatingsModule,
+    StatsModule,
+    LoadsModule,
+    RequestsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

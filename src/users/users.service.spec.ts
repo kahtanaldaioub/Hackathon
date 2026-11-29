@@ -10,7 +10,9 @@ describe('UsersService', () => {
   const user = {
     _id: new Types.ObjectId(),
     email: 'user@example.com',
-    role: UserRole.USER,
+    role: UserRole.SHIPPER,
+    name: 'Um Ahmad',
+    phone: '+963933111222',
     passwordHash: 'secret-hash',
   };
   const usersModel = {
@@ -42,19 +44,24 @@ describe('UsersService', () => {
     const result = await service.create({
       email: ' USER@example.com ',
       password: 'a-secure-password',
+      role: UserRole.SHIPPER,
+      name: 'Um Ahmad',
+      phone: '+963933111222',
     });
 
     expect(usersModel.create).toHaveBeenCalledWith(
       expect.objectContaining({
         email: 'user@example.com',
         passwordHash: expect.any(String),
-        role: UserRole.USER,
+        role: UserRole.SHIPPER,
       }),
     );
     expect(result).toEqual({
       id: user._id.toString(),
       email: 'user@example.com',
-      role: UserRole.USER,
+      role: UserRole.SHIPPER,
+      name: 'Um Ahmad',
+      phone: '+963933111222',
     });
     expect(result).not.toHaveProperty('passwordHash');
   });
@@ -77,9 +84,11 @@ describe('UsersService', () => {
         id: user._id.toString(),
         email: user.email,
         role: user.role,
+        name: user.name,
+        phone: user.phone,
       },
     ]);
-    expect(query.select).toHaveBeenCalledWith('_id email role');
+    expect(query.select).toHaveBeenCalledWith('_id email role name phone');
   });
 
   it('updates user data and hashes a new password', async () => {
@@ -98,7 +107,7 @@ describe('UsersService', () => {
     ).resolves.toMatchObject({
       id: user._id.toString(),
       email: updatedUser.email,
-      role: UserRole.USER,
+      role: UserRole.SHIPPER,
     });
 
     const [, update, options] = usersModel.findByIdAndUpdate.mock.calls[0] as [
