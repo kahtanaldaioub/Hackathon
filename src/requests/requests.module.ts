@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
+import { RequestsController } from './requests.controller.js';
+import { RequestsService } from './requests.service.js';
 
-/**
- * Owner: Qahtan. Scope: /requests/* (contract 5.6).
- * Already registered in AppModule. Add controllers and providers here; every
- * model is injectable through the global ModelsModule.
- */
-@Module({})
+@Module({
+  controllers: [RequestsController],
+  providers: [RequestsService],
+})
 export class RequestsModule {}
