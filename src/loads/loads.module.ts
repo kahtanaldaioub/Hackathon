@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
+import { LoadsController } from './loads.controller.js';
+import { LoadsService } from './loads.service.js';
 
-/**
- * Owner: Qahtan. Scope: /loads/* including /loads/:id/matches (contract 5.5).
- * Already registered in AppModule. Add controllers and providers here; every
- * model is injectable through the global ModelsModule.
- */
-@Module({})
+@Module({
+  controllers: [LoadsController],
+  providers: [LoadsService],
+})
 export class LoadsModule {}
