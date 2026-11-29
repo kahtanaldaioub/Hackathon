@@ -11,6 +11,7 @@ import {
 } from '../database/schemas/request.schema.js';
 import { Trip, type TripDocument } from '../database/schemas/trip.schema.js';
 import { User } from '../users/schemas/user.schema.js';
+import { Rating } from '../database/schemas/rating.schema.js';
 import { RequestsService } from './requests.service.js';
 
 function query<T>(value: T) {
@@ -115,7 +116,7 @@ function setup(
     acceptedAt: options.updatedStatus === RequestStatus.ACCEPTED ? now : null,
     deliveredAt: options.updatedStatus === RequestStatus.DELIVERED ? now : null,
     get: () => now,
-  } as TransportRequestDocument;
+  } as unknown as TransportRequestDocument;
   const reservations =
     options.reservedWeight === undefined
       ? []
@@ -199,6 +200,10 @@ function setup(
           { provide: getModelToken(Trip.name), useValue: tripModel },
           { provide: getModelToken(User.name), useValue: userModel },
           { provide: getModelToken(City.name), useValue: cityModel },
+          {
+            provide: getModelToken(Rating.name),
+            useValue: { findOne: vi.fn().mockReturnValue(query(null)) },
+          },
         ],
       }).compile();
       return { service: module.get(RequestsService), module };

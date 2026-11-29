@@ -4,7 +4,7 @@ Where the project stands and what is left. **Read this first** if you are
 picking up the work (teammate or AI agent), and **update it** whenever you
 finish or start something. Keep it short and current; history lives in git.
 
-_Last updated: 2026-11-29 · by Claude (with Muhyar) · driver side + security done on `feat/driver-side`_
+_Last updated: 2026-11-29 · by Claude (with Muhyar) · request endpoints done on `fix/requests-endpoints`_
 
 ---
 
@@ -70,12 +70,15 @@ Rules:
 - [x] Seed: 3 completed trips from two days ago (incl. a loaded return trip), 6 delivered requests, 5 ratings → stats show about 128 SYP/kg vs 250 (≈49% saving) and ≈52% occupancy
 - [x] Lint, build, unit tests (52) and e2e tests (10) pass
 
+### Done on `fix/requests-endpoints` (by Muhyar for Qahtan, not pushed yet)
+
+- [x] `POST /requests`: server picks the stops from the load cities, re-checks matching and capacity (same trip lock as accept), stores the price, sets `load.activeRequestId`, all in one transaction
+- [x] `GET /requests/:id` (shipper or driver on it), `GET /requests/mine` (shipper, `?status=`), `GET /requests/incoming` (driver, `?status=&tripId=`)
+- [x] `myRating` in request responses is now filled from the ratings collection
+- [x] Spec type errors fixed (`as unknown as ...`); `tsc` on the whole project is clean
+- [x] Unit tests (59) and e2e tests (10) pass
+
 ### Still open
-
-**Qahtan**
-
-- [ ] `POST /requests` (create a request: **the demo can't work without it**), `GET /requests/mine`, `GET /requests/incoming`, `GET /requests/:id` (contract 5.6)
-- [ ] His spec files (`loads.service.spec.ts`, `requests.service.spec.ts`) fail `tsc` type checks (`as X` casts need `as unknown as X`). Tests still run; the build is not affected.
 
 **Together, at the end**
 
