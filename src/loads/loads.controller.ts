@@ -5,23 +5,20 @@ import {
   Param,
   Post,
   Query,
-  Req,
   UseGuards,
 } from '@nestjs/common';
-import type { Request } from 'express';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { CurrentUser } from '../auth/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
-import type { AccessTokenPayload } from '../auth/auth.types.js';
 import { UserRole } from '../users/schemas/user.schema.js';
 import { CreateLoadDto } from './dto/create-load.dto.js';
 import { ListLoadsQueryDto } from './dto/list-loads-query.dto.js';
 import { LoadsService } from './loads.service.js';
 
-interface AuthenticatedRequest extends Request {
-  user: AccessTokenPayload;
-}
-
+@ApiTags('loads')
+@ApiBearerAuth()
 @Controller('loads')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.SHIPPER)
@@ -30,27 +27,27 @@ export class LoadsController {
 
   @Post()
   create(
-    @Req() request: AuthenticatedRequest,
+    @CurrentUser('sub') userId: string,
     @Body() createLoadDto: CreateLoadDto,
   ) {
-    return this.loadsService.create(request.user.sub, createLoadDto);
+    return this.loadsService.create(userId, createLoadDto);
   }
 
   @Get('mine')
   findMine(
-    @Req() request: AuthenticatedRequest,
+    @CurrentUser('sub') userId: string,
     @Query() query: ListLoadsQueryDto,
   ) {
-    return this.loadsService.findMine(request.user.sub, query.status);
+    return this.loadsService.findMine(userId, query.status);
   }
 
   @Get(':id/matches')
-  findMatches(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
-    return this.loadsService.findMatches(request.user.sub, id);
+  findMatches(@CurrentUser('sub') userId: string, @Param('id') id: string) {
+    return this.loadsService.findMatches(userId, id);
   }
 
   @Get(':id')
-  findOne(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
-    return this.loadsService.findOne(request.user.sub, id);
+  findOne(@CurrentUser('sub') userId: string, @Param('id') id: string) {
+    return this.loadsService.findOne(userId, id);
   }
 }

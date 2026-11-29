@@ -13,6 +13,11 @@ export default registerAs('app', () => {
     throw new Error('PORT must be an integer between 1 and 65535');
   }
 
+  const requestTimeoutMs = Number(process.env.REQUEST_TIMEOUT_MS ?? 10_000);
+  if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000) {
+    throw new Error('REQUEST_TIMEOUT_MS must be an integer of at least 1000');
+  }
+
   const corsOrigins = process.env.CORS_ORIGINS
     ? process.env.CORS_ORIGINS.split(',')
         .map((origin) => origin.trim().replace(/\/+$/, ''))
@@ -25,5 +30,9 @@ export default registerAs('app', () => {
     corsOrigins,
     /** Set TRUST_PROXY=true when the API runs behind a proxy (Render, Railway…) so rate limits see real client IPs. */
     trustProxy: process.env.TRUST_PROXY === 'true',
+    /** Longest a request may take before the API answers 408 (TimeoutInterceptor). */
+    requestTimeoutMs,
+    /** Swagger UI at /api/docs. On unless SWAGGER_ENABLED=false. */
+    swaggerEnabled: process.env.SWAGGER_ENABLED !== 'false',
   };
 });

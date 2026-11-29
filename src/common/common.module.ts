@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
-import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { HttpExceptionFilter } from './filters/http-exception.filter.js';
+import { LoggingInterceptor } from './interceptors/logging.interceptor.js';
+import { TimeoutInterceptor } from './interceptors/timeout.interceptor.js';
 import { GlobalValidationPipe } from './pipes/global-validation.pipe.js';
 
 /** Default rate limit per client IP. Sign-in routes set stricter ones with @Throttle. */
@@ -23,6 +25,16 @@ export const DEFAULT_RATE_LIMIT = { ttl: 60_000, limit: 100 };
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
+    },
+    // Order matters: the first interceptor wraps the second, so the log line
+    // also covers requests that TimeoutInterceptor cut off with 408.
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: LoggingInterceptor,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: TimeoutInterceptor,
     },
   ],
 })

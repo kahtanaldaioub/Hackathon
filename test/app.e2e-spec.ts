@@ -111,6 +111,46 @@ describe('AppController (e2e)', () => {
     expect(response.body).toEqual(cities);
   });
 
+  it('serves repeated city lists from the cache', async () => {
+    const cityModel = app.get<{ find: ReturnType<typeof vi.fn> }>(
+      getModelToken(City.name),
+    );
+    cityModel.find.mockClear();
+
+    for (let i = 0; i < 3; i++) {
+      const response = await request(app.getHttpServer())
+        .get('/api/cities')
+        .expect(200);
+      expect(response.body).toEqual(cities);
+    }
+
+    expect(cityModel.find).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves the OpenAPI document and Swagger UI', async () => {
+    const json = await request(app.getHttpServer())
+      .get('/api/docs-json')
+      .expect(200);
+    expect(json.body.openapi).toEqual(expect.any(String));
+    expect(Object.keys(json.body.paths)).toEqual(
+      expect.arrayContaining(['/api/requests', '/api/trips', '/api/cities']),
+    );
+    expect(json.body.components.securitySchemes.bearer).toMatchObject({
+      type: 'http',
+      scheme: 'bearer',
+    });
+    expect(json.body.paths['/api/requests'].post.security).toEqual([
+      { bearer: [] },
+    ]);
+    expect(json.body.paths['/api/cities'].get.security).toBeUndefined();
+
+    const ui = await request(app.getHttpServer())
+      .get('/api/docs')
+      .redirects(1)
+      .expect(200);
+    expect(ui.headers['content-type']).toContain('text/html');
+  });
+
   it('allows CORS only for the known frontends', async () => {
     const allowed = await request(app.getHttpServer())
       .options('/api/cities')

@@ -8,11 +8,11 @@ import {
   Patch,
   Post,
   Query,
-  Req,
   UseGuards,
 } from '@nestjs/common';
-import type { Request } from 'express';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { AccessTokenPayload } from '../auth/auth.types.js';
+import { CurrentUser } from '../auth/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
@@ -26,10 +26,8 @@ import { DeliverRequestDto } from './dto/deliver-request.dto.js';
 import { UpdateRequestDto } from './dto/update-request.dto.js';
 import { RequestsService } from './requests.service.js';
 
-interface AuthenticatedRequest extends Request {
-  user: AccessTokenPayload;
-}
-
+@ApiTags('requests')
+@ApiBearerAuth()
 @Controller('requests')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class RequestsController {
@@ -38,30 +36,30 @@ export class RequestsController {
   @Post()
   @Roles(UserRole.SHIPPER)
   create(
-    @Req() request: AuthenticatedRequest,
+    @CurrentUser('sub') userId: string,
     @Body() createRequestDto: CreateRequestDto,
   ) {
-    return this.requestsService.create(request.user.sub, createRequestDto);
+    return this.requestsService.create(userId, createRequestDto);
   }
 
   // `mine` and `incoming` must stay above `:id`, or Express reads them as ids.
   @Get('mine')
   @Roles(UserRole.SHIPPER)
   findMine(
-    @Req() request: AuthenticatedRequest,
+    @CurrentUser('sub') userId: string,
     @Query() query: ListMyRequestsQueryDto,
   ) {
-    return this.requestsService.findMine(request.user.sub, query.status);
+    return this.requestsService.findMine(userId, query.status);
   }
 
   @Get('incoming')
   @Roles(UserRole.DRIVER)
   findIncoming(
-    @Req() request: AuthenticatedRequest,
+    @CurrentUser('sub') userId: string,
     @Query() query: ListIncomingRequestsQueryDto,
   ) {
     return this.requestsService.findIncoming(
-      request.user.sub,
+      userId,
       query.status,
       query.tripId,
     );
@@ -69,45 +67,37 @@ export class RequestsController {
 
   @Get(':id')
   @Roles(UserRole.SHIPPER, UserRole.DRIVER)
-  findOne(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
-    return this.requestsService.findOne(
-      request.user.sub,
-      request.user.role,
-      id,
-    );
+  findOne(@CurrentUser() user: AccessTokenPayload, @Param('id') id: string) {
+    return this.requestsService.findOne(user.sub, user.role, id);
   }
 
   @Patch(':id')
   @Roles(UserRole.DRIVER)
   update(
-    @Req() request: AuthenticatedRequest,
+    @CurrentUser('sub') userId: string,
     @Param('id') id: string,
     @Body() updateRequestDto: UpdateRequestDto,
   ) {
-    return this.requestsService.update(
-      request.user.sub,
-      id,
-      updateRequestDto.status,
-    );
+    return this.requestsService.update(userId, id, updateRequestDto.status);
   }
 
   @Post(':id/cancel')
   @Roles(UserRole.SHIPPER)
   @HttpCode(HttpStatus.OK)
-  cancel(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
-    return this.requestsService.cancel(request.user.sub, id);
+  cancel(@CurrentUser('sub') userId: string, @Param('id') id: string) {
+    return this.requestsService.cancel(userId, id);
   }
 
   @Post(':id/deliver')
   @Roles(UserRole.DRIVER)
   @HttpCode(HttpStatus.OK)
   deliver(
-    @Req() request: AuthenticatedRequest,
+    @CurrentUser('sub') userId: string,
     @Param('id') id: string,
     @Body() deliverRequestDto: DeliverRequestDto,
   ) {
     return this.requestsService.deliver(
-      request.user.sub,
+      userId,
       id,
       deliverRequestDto.deliveryCode,
     );
