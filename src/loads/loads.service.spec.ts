@@ -70,7 +70,7 @@ describe('LoadsService matching', () => {
             expectedTime: new Date(time.getTime() + 3_600_000),
           },
         ],
-      }) as TripDocument;
+      }) as unknown as TripDocument;
 
     const cheaperTrip = makeTrip(otherDriverId, 10, pickupTime);
     const dearerTrip = makeTrip(driverId, 15, pickupTime);

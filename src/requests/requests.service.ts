@@ -13,12 +13,15 @@ import {
 import { generateDeliveryCode } from '../common/delivery-code.js';
 import { businessError, ErrorCode } from '../common/errors.js';
 import {
+  ACTIVE_REQUEST_STATUSES,
   CAPACITY_RESERVING_STATUSES,
   LoadStatus,
   RequestStatus,
+  TripStatus,
 } from '../database/enums.js';
 import { City } from '../database/schemas/city.schema.js';
-import { Load } from '../database/schemas/load.schema.js';
+import { Load, type LoadDocument } from '../database/schemas/load.schema.js';
+import { Rating } from '../database/schemas/rating.schema.js';
 import {
   TransportRequest,
   type TransportRequestDocument,
@@ -29,6 +32,7 @@ import {
   type TripDocument,
 } from '../database/schemas/trip.schema.js';
 import { User, UserRole } from '../users/schemas/user.schema.js';
+import type { CreateRequestDto } from './dto/create-request.dto.js';
 import type { UpdateRequestDto } from './dto/update-request.dto.js';
 
 type ActionStatus =
@@ -42,6 +46,14 @@ interface DeliveryFailure {
 
 type DeliveryOutcome =
   { response: RequestResponse } | { failure: DeliveryFailure };
+
+/** What a capacity check needs, for an existing request or one about to be created. */
+interface CapacityCheck {
+  tripId: Types.ObjectId;
+  pickupOrder: number;
+  dropoffOrder: number;
+  weightKg: number;
+}
 
 const DELIVERY_ATTEMPT_LIMIT = 5;
 const DELIVERY_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
@@ -62,7 +74,7 @@ export interface RequestResponse {
   deliveryCode: string | null;
   acceptedAt: Date | null;
   deliveredAt: Date | null;
-  myRating: null;
+  myRating: { score: number; comment: string | null } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -76,7 +88,106 @@ export class RequestsService {
     @InjectModel(Trip.name) private readonly trips: Model<Trip>,
     @InjectModel(User.name) private readonly users: Model<User>,
     @InjectModel(City.name) private readonly cities: Model<City>,
+    @InjectModel(Rating.name) private readonly ratings: Model<Rating>,
   ) {}
+
+  /**
+   * A shipper asks to put an open load on a trip (contract 5.6). The server
+   * picks the stops from the load's cities, re-checks the matching rules and
+   * capacity, and stores the price, all in one transaction.
+   */
+  async create(
+    shipperId: string,
+    dto: CreateRequestDto,
+  ): Promise<RequestResponse> {
+    const session = await this.requests.db.startSession();
+    try {
+      let response: RequestResponse | undefined;
+      await session.withTransaction(async () => {
+        response = await this.createInTransaction(
+          session,
+          toObjectId(shipperId),
+          toObjectId(dto.loadId),
+          toObjectId(dto.tripId),
+        );
+      });
+      if (!response) {
+        throw new InternalServerErrorException(
+          'Request creation completed without a response',
+        );
+      }
+      return response;
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  /** The shipper or the driver on the request (contract 5.6). */
+  async findOne(
+    actorId: string,
+    actorRole: UserRole,
+    id: string,
+  ): Promise<RequestResponse> {
+    const request = await this.requests
+      .findById(toObjectId(id))
+      .select('+deliveryCode')
+      .exec();
+    if (!request) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.REQUEST_NOT_FOUND,
+        'Request not found',
+      );
+    }
+    const role =
+      actorRole === UserRole.DRIVER ? UserRole.DRIVER : UserRole.SHIPPER;
+    this.assertAuthorized(request, toObjectId(actorId), role);
+    const trip = await this.findTripOrFail(request.tripId);
+    return this.serializeRequest(request, trip, role, null, actorId);
+  }
+
+  /** The shipper's own requests, newest first. */
+  async findMine(
+    shipperId: string,
+    status?: RequestStatus,
+  ): Promise<RequestResponse[]> {
+    const filter: { shipperId: Types.ObjectId; status?: RequestStatus } = {
+      shipperId: toObjectId(shipperId),
+    };
+    if (status !== undefined) {
+      filter.status = status;
+    }
+    const requests = await this.requests
+      .find(filter)
+      .select('+deliveryCode')
+      .sort({ createdAt: -1 })
+      .exec();
+    return this.serializeMany(requests, UserRole.SHIPPER, shipperId);
+  }
+
+  /** Requests on the driver's trips, newest first. */
+  async findIncoming(
+    driverId: string,
+    status?: RequestStatus,
+    tripId?: string,
+  ): Promise<RequestResponse[]> {
+    const filter: {
+      driverId: Types.ObjectId;
+      status?: RequestStatus;
+      tripId?: Types.ObjectId;
+    } = { driverId: toObjectId(driverId) };
+    if (status !== undefined) {
+      filter.status = status;
+    }
+    if (tripId !== undefined) {
+      filter.tripId = toObjectId(tripId);
+    }
+    const requests = await this.requests
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .exec();
+    return this.serializeMany(requests, UserRole.DRIVER, driverId);
+  }
 
   update(
     driverId: string,
@@ -441,6 +552,190 @@ export class RequestsService {
     };
   }
 
+  private async createInTransaction(
+    session: ClientSession,
+    shipperId: Types.ObjectId,
+    loadId: Types.ObjectId,
+    tripId: Types.ObjectId,
+  ): Promise<RequestResponse> {
+    const load = await this.loads.findById(loadId).session(session).exec();
+    if (!load) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.LOAD_NOT_FOUND,
+        'Load not found',
+      );
+    }
+    if (!load.ownerId.equals(shipperId)) {
+      throw businessError(
+        HttpStatus.FORBIDDEN,
+        ErrorCode.LOAD_NOT_YOURS,
+        'Load does not belong to you',
+      );
+    }
+    if (load.status !== LoadStatus.OPEN) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.LOAD_NOT_OPEN,
+        'Load is not open',
+      );
+    }
+    const activeRequests = await this.requests
+      .countDocuments({
+        loadId: load._id,
+        status: { $in: ACTIVE_REQUEST_STATUSES },
+      })
+      .session(session)
+      .exec();
+    if (load.activeRequestId || activeRequests > 0) {
+      throw hasActiveRequest();
+    }
+
+    const trip = await this.trips.findById(tripId).session(session).exec();
+    if (!trip) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.TRIP_NOT_FOUND,
+        'Trip not found',
+      );
+    }
+    const candidates = routeCandidates(trip, load);
+    if (
+      trip.status !== TripStatus.SCHEDULED ||
+      trip.driverId.equals(shipperId) ||
+      candidates.length === 0
+    ) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.TRIP_NOT_MATCHING,
+        'This trip does not pass through the load cities in order after the load is ready',
+      );
+    }
+
+    // Same lock and capacity rules as accepting a request.
+    await this.lockTripForCapacityCheck(trip._id, session);
+    const reservations = await this.requests
+      .find({
+        tripId: trip._id,
+        status: { $in: CAPACITY_RESERVING_STATUSES },
+      })
+      .session(session)
+      .exec();
+    const segments = computeSegments(
+      trip.capacityKg,
+      trip.stops.length,
+      reservations.map((reservation) => ({
+        pickupOrder: reservation.pickupOrder,
+        dropoffOrder: reservation.dropoffOrder,
+        weightKg: reservation.weightKg,
+        status: reservation.status,
+      })),
+    );
+    const pair = candidates.find(
+      (candidate) =>
+        remainingCapacityBetween(
+          segments,
+          candidate.pickup.order,
+          candidate.dropoff.order,
+        ) >= load.weightKg,
+    );
+    if (!pair) {
+      // Throws CAPACITY_EXCEEDED with the remaining kg in the message.
+      await this.assertCapacityAvailable(
+        {
+          tripId: trip._id,
+          pickupOrder: candidates[0]!.pickup.order,
+          dropoffOrder: candidates[0]!.dropoff.order,
+          weightKg: load.weightKg,
+        },
+        trip,
+        session,
+      );
+      throw new InternalServerErrorException('Capacity check did not fail');
+    }
+
+    const [created] = await this.requests.create(
+      [
+        {
+          loadId: load._id,
+          tripId: trip._id,
+          shipperId,
+          driverId: trip.driverId,
+          pickupStopId: pair.pickup._id,
+          dropoffStopId: pair.dropoff._id,
+          pickupOrder: pair.pickup.order,
+          dropoffOrder: pair.dropoff.order,
+          productType: load.productType,
+          weightKg: load.weightKg,
+          pricePerKg: trip.pricePerKg,
+          totalPrice: trip.pricePerKg * load.weightKg,
+          status: RequestStatus.PENDING,
+        },
+      ],
+      { session },
+    );
+    if (!created) {
+      throw new InternalServerErrorException('Request was not created');
+    }
+
+    // The load stays open while pending; activeRequestId blocks a second request.
+    const loadResult = await this.loads
+      .updateOne(
+        { _id: load._id, status: LoadStatus.OPEN, activeRequestId: null },
+        { $set: { activeRequestId: created._id } },
+        { session },
+      )
+      .exec();
+    if (loadResult.modifiedCount !== 1) {
+      throw hasActiveRequest();
+    }
+
+    return this.serializeRequest(
+      created,
+      trip,
+      UserRole.SHIPPER,
+      session,
+      shipperId.toString(),
+    );
+  }
+
+  private async findTripOrFail(tripId: Types.ObjectId): Promise<TripDocument> {
+    const trip = await this.trips.findById(tripId).exec();
+    if (!trip) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.TRIP_NOT_FOUND,
+        'Trip not found',
+      );
+    }
+    return trip;
+  }
+
+  private async serializeMany(
+    requests: TransportRequestDocument[],
+    actorRole: UserRole.DRIVER | UserRole.SHIPPER,
+    viewerId: string,
+  ): Promise<RequestResponse[]> {
+    if (requests.length === 0) {
+      return [];
+    }
+    const trips = await this.trips
+      .find({ _id: { $in: requests.map((request) => request.tripId) } })
+      .exec();
+    const tripById = new Map(trips.map((trip) => [trip._id.toString(), trip]));
+    return Promise.all(
+      requests.map((request) => {
+        const trip = tripById.get(request.tripId.toString());
+        if (!trip) {
+          throw new InternalServerErrorException(
+            `Request ${request._id.toString()} references a missing trip`,
+          );
+        }
+        return this.serializeRequest(request, trip, actorRole, null, viewerId);
+      }),
+    );
+  }
+
   private assertAuthorized(
     request: TransportRequestDocument,
     actorId: Types.ObjectId,
@@ -482,7 +777,7 @@ export class RequestsService {
   }
 
   private async assertCapacityAvailable(
-    request: TransportRequestDocument,
+    request: CapacityCheck,
     trip: TripDocument,
     session: ClientSession,
   ): Promise<void> {
@@ -541,9 +836,10 @@ export class RequestsService {
     request: TransportRequestDocument,
     trip: TripDocument,
     actorRole: UserRole.DRIVER | UserRole.SHIPPER,
-    session: ClientSession,
+    session: ClientSession | null,
+    viewerId?: string,
   ): Promise<RequestResponse> {
-    const [users, cities] = await Promise.all([
+    const [users, cities, rating] = await Promise.all([
       this.users
         .find({ _id: { $in: [request.driverId, request.shipperId] } })
         .select('name phone ratingAvg ratingCount')
@@ -557,6 +853,16 @@ export class RequestsService {
         })
         .session(session)
         .exec(),
+      viewerId
+        ? this.ratings
+            .findOne({
+              requestId: request._id,
+              fromUserId: toObjectId(viewerId),
+            })
+            .select('score comment')
+            .session(session)
+            .exec()
+        : Promise.resolve(null),
     ]);
     const driver = users.find((user) => user._id.equals(request.driverId));
     const shipper = users.find((user) => user._id.equals(request.shipperId));
@@ -621,7 +927,9 @@ export class RequestsService {
           : null,
       acceptedAt: request.acceptedAt,
       deliveredAt: request.deliveredAt,
-      myRating: null,
+      myRating: rating
+        ? { score: rating.score, comment: rating.comment ?? null }
+        : null,
       createdAt: request.get('createdAt') as Date,
       updatedAt: request.get('updatedAt') as Date,
     };
@@ -637,6 +945,44 @@ function toObjectId(id: string): Types.ObjectId {
     );
   }
   return new Types.ObjectId(id);
+}
+
+function hasActiveRequest() {
+  return businessError(
+    HttpStatus.CONFLICT,
+    ErrorCode.LOAD_HAS_ACTIVE_REQUEST,
+    'Load already has a pending or accepted request',
+  );
+}
+
+/**
+ * Stop pairs on `trip` that can carry `load` (contract 3.2, rules 2 and 3):
+ * the pickup city comes before the dropoff city, and the truck reaches the
+ * pickup after the load is ready. Earliest pickup first.
+ */
+function routeCandidates(
+  trip: TripDocument,
+  load: LoadDocument,
+): { pickup: Stop; dropoff: Stop }[] {
+  const stops = [...trip.stops].sort((a, b) => a.order - b.order);
+  const pickups = stops.filter(
+    (stop) =>
+      stop.cityId.equals(load.pickupCityId) &&
+      stop.expectedTime >= load.readyTime,
+  );
+  const dropoffs = stops.filter((stop) =>
+    stop.cityId.equals(load.dropoffCityId),
+  );
+  return pickups
+    .flatMap((pickup) =>
+      dropoffs
+        .filter((dropoff) => dropoff.order > pickup.order)
+        .map((dropoff) => ({ pickup, dropoff })),
+    )
+    .sort(
+      (a, b) =>
+        a.pickup.expectedTime.getTime() - b.pickup.expectedTime.getTime(),
+    );
 }
 
 function deliveryCodesEqual(
