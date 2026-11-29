@@ -236,7 +236,15 @@ describe('RequestsService actions', () => {
     );
     expect(state.requestUpdate.select).toHaveBeenCalledWith('+deliveryCode');
     expect(state.loadUpdate.exec).toHaveBeenCalled();
-    expect(state.tripModel.collection.updateOne).toHaveBeenCalled();
+    expect(state.tripModel.collection.updateOne).toHaveBeenCalledWith(
+      {
+        _id: expect.anything(),
+        status: TripStatus.SCHEDULED,
+        departureTime: { $gt: expect.any(Date) },
+      },
+      { $inc: { __v: 1 } },
+      expect.objectContaining({ session: state.session }),
+    );
     expect(state.session.withTransaction).toHaveBeenCalled();
     expect(state.session.endSession).toHaveBeenCalled();
     await module.close();
@@ -252,6 +260,42 @@ describe('RequestsService actions', () => {
     });
     expect(state.requestModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(state.loadModel.updateOne).not.toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('refuses to accept once the trip has left or is no longer scheduled', async () => {
+    const state = setup();
+    // The lock only matches a scheduled trip whose departure is still ahead.
+    state.tripModel.collection.updateOne.mockResolvedValue({ matchedCount: 0 });
+    const { service, module } = await state.createService();
+
+    await expect(
+      service.update(state.actorId, state.requestId, RequestStatus.ACCEPTED),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({
+        code: 'INVALID_STATUS_TRANSITION',
+      }),
+    });
+    expect(state.requestModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(state.loadModel.updateOne).not.toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('still lets the driver reject a request after the trip has left', async () => {
+    const state = setup({ updatedStatus: RequestStatus.REJECTED });
+    state.tripModel.collection.updateOne.mockResolvedValue({ matchedCount: 0 });
+    const { service, module } = await state.createService();
+
+    const response = await service.update(
+      state.actorId,
+      state.requestId,
+      RequestStatus.REJECTED,
+    );
+
+    expect(response.status).toBe(RequestStatus.REJECTED);
+    expect(state.tripModel.collection.updateOne).not.toHaveBeenCalled();
+    expect(state.loadUpdate.exec).toHaveBeenCalled();
     await module.close();
   });
 

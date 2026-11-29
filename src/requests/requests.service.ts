@@ -327,7 +327,7 @@ export class RequestsService {
           'Trip not found',
         );
       }
-      await this.lockTripForCapacityCheck(request.tripId, session);
+      await this.lockTripForAccept(request.tripId, session);
       await this.assertCapacityAvailable(request, trip, session);
     }
 
@@ -772,6 +772,35 @@ export class RequestsService {
         HttpStatus.NOT_FOUND,
         ErrorCode.TRIP_NOT_FOUND,
         'Trip not found',
+      );
+    }
+  }
+
+  /**
+   * Same lock as lockTripForCapacityCheck, but only while the trip can still
+   * take requests: `scheduled` and not past its departure time. Checking in
+   * the lock's filter (not on the trip read earlier) means a driver who
+   * starts the trip and accepts at the same moment can't slip through.
+   * Rejecting is still allowed; only accepting needs the trip ahead.
+   */
+  private async lockTripForAccept(
+    tripId: Types.ObjectId,
+    session: ClientSession,
+  ): Promise<void> {
+    const result = await this.trips.collection.updateOne(
+      {
+        _id: tripId,
+        status: TripStatus.SCHEDULED,
+        departureTime: { $gt: new Date() },
+      },
+      { $inc: { __v: 1 } },
+      { session },
+    );
+    if (result.matchedCount !== 1) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        'The trip has already left or is no longer scheduled, so this request can only be rejected',
       );
     }
   }
