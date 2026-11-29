@@ -1,0 +1,249 @@
+import { Test } from '@nestjs/testing';
+import { getModelToken } from '@nestjs/mongoose';
+import { Types } from 'mongoose';
+import { vi } from 'vitest';
+import { RequestStatus, TripStatus } from '../database/enums.js';
+import { City } from '../database/schemas/city.schema.js';
+import { Load, type LoadDocument } from '../database/schemas/load.schema.js';
+import {
+  TransportRequest,
+  type TransportRequestDocument,
+} from '../database/schemas/request.schema.js';
+import { Trip, type TripDocument } from '../database/schemas/trip.schema.js';
+import { User } from '../users/schemas/user.schema.js';
+import { RequestsService } from './requests.service.js';
+
+function query<T>(value: T) {
+  const result = {
+    exec: vi.fn().mockResolvedValue(value),
+    select: vi.fn(),
+    session: vi.fn(),
+  };
+  result.select.mockReturnValue(result);
+  result.session.mockReturnValue(result);
+  return result;
+}
+
+function setup(
+  reservedWeight?: number,
+  updatedStatus: RequestStatus = RequestStatus.ACCEPTED,
+) {
+  const shipperId = new Types.ObjectId();
+  const driverId = new Types.ObjectId();
+  const loadId = new Types.ObjectId();
+  const tripId = new Types.ObjectId();
+  const pickupCityId = new Types.ObjectId();
+  const dropoffCityId = new Types.ObjectId();
+  const requestId = new Types.ObjectId();
+  const pickupStopId = new Types.ObjectId();
+  const dropoffStopId = new Types.ObjectId();
+  const now = new Date('2026-12-01T06:00:00.000Z');
+
+  const request = {
+    _id: requestId,
+    loadId,
+    tripId,
+    shipperId,
+    driverId,
+    pickupStopId,
+    dropoffStopId,
+    pickupOrder: 0,
+    dropoffOrder: 1,
+    productType: 'tomatoes',
+    weightKg: 700,
+    pricePerKg: 10,
+    totalPrice: 7000,
+    status: RequestStatus.PENDING,
+    deliveryCode: null,
+    acceptedAt: null,
+    deliveredAt: null,
+    get: () => now,
+  } as unknown as TransportRequestDocument;
+  const load = {
+    _id: loadId,
+    activeRequestId: requestId,
+  } as LoadDocument;
+  const trip = {
+    _id: tripId,
+    capacityKg: 1000,
+    status: TripStatus.SCHEDULED,
+    driverId,
+    stops: [
+      {
+        _id: pickupStopId,
+        order: 0,
+        cityId: pickupCityId,
+        expectedTime: now,
+      },
+      {
+        _id: dropoffStopId,
+        order: 1,
+        cityId: dropoffCityId,
+        expectedTime: new Date(now.getTime() + 3_600_000),
+      },
+    ],
+  } as unknown as TripDocument;
+  const updatedRequest = {
+    _id: requestId,
+    loadId,
+    tripId,
+    shipperId,
+    driverId,
+    pickupStopId,
+    dropoffStopId,
+    pickupOrder: 0,
+    dropoffOrder: 1,
+    productType: 'tomatoes',
+    weightKg: 700,
+    pricePerKg: 10,
+    totalPrice: 7000,
+    status: updatedStatus,
+    deliveryCode: updatedStatus === RequestStatus.ACCEPTED ? '048213' : null,
+    acceptedAt: updatedStatus === RequestStatus.ACCEPTED ? now : null,
+    deliveredAt: null,
+    get: () => now,
+  } as TransportRequestDocument;
+  const reservations =
+    reservedWeight === undefined
+      ? []
+      : [
+          {
+            tripId,
+            pickupOrder: 0,
+            dropoffOrder: 1,
+            weightKg: reservedWeight,
+            status: RequestStatus.ACCEPTED,
+          },
+        ];
+  const pickupCity = { _id: pickupCityId, name: 'Pickup' };
+  const dropoffCity = { _id: dropoffCityId, name: 'Dropoff' };
+  const driver = {
+    _id: driverId,
+    name: 'Driver',
+    phone: '+963900000001',
+    ratingAvg: null,
+    ratingCount: 0,
+  };
+  const shipper = {
+    _id: shipperId,
+    name: 'Shipper',
+    phone: '+963900000002',
+    ratingAvg: null,
+    ratingCount: 0,
+  };
+  const session = {
+    withTransaction: vi.fn(async (callback: () => Promise<void>) => callback()),
+    endSession: vi.fn().mockResolvedValue(undefined),
+  };
+  const loadUpdate = query({ modifiedCount: 1 });
+  const requestUpdate = query(updatedRequest);
+  const requestModel = {
+    db: { startSession: vi.fn().mockResolvedValue(session) },
+    findById: vi.fn().mockReturnValue(query(request)),
+    find: vi.fn().mockReturnValue(query(reservations)),
+    findOneAndUpdate: vi.fn().mockReturnValue(requestUpdate),
+  };
+  const loadModel = {
+    findById: vi.fn().mockReturnValue(query(load)),
+    updateOne: vi.fn().mockReturnValue(loadUpdate),
+  };
+  const tripModel = {
+    findById: vi.fn().mockReturnValue(query(trip)),
+    collection: {
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
+    },
+  };
+  const userModel = {
+    find: vi.fn().mockReturnValue(query([driver, shipper])),
+  };
+  const cityModel = {
+    find: vi.fn().mockReturnValue(query([pickupCity, dropoffCity])),
+  };
+
+  return {
+    actorId: driverId.toString(),
+    shipperId: shipperId.toString(),
+    requestId: requestId.toString(),
+    request,
+    requestModel,
+    requestUpdate,
+    loadModel,
+    loadUpdate,
+    tripModel,
+    session,
+    createService: async () => {
+      const module = await Test.createTestingModule({
+        providers: [
+          RequestsService,
+          {
+            provide: getModelToken(TransportRequest.name),
+            useValue: requestModel,
+          },
+          { provide: getModelToken(Load.name), useValue: loadModel },
+          { provide: getModelToken(Trip.name), useValue: tripModel },
+          { provide: getModelToken(User.name), useValue: userModel },
+          { provide: getModelToken(City.name), useValue: cityModel },
+        ],
+      }).compile();
+      return { service: module.get(RequestsService), module };
+    },
+  };
+}
+
+describe('RequestsService actions', () => {
+  it('rechecks capacity transactionally and hides the delivery code from the driver', async () => {
+    const state = setup();
+    const { service, module } = await state.createService();
+
+    const response = await service.update(
+      state.actorId,
+      state.requestId,
+      RequestStatus.ACCEPTED,
+    );
+
+    expect(response.status).toBe(RequestStatus.ACCEPTED);
+    expect(response.deliveryCode).toBeNull();
+    expect(state.requestModel.findOneAndUpdate).toHaveBeenCalled();
+    expect(state.requestModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          deliveryCode: expect.stringMatching(/^\d{6}$/),
+        }),
+      }),
+      expect.any(Object),
+    );
+    expect(state.requestUpdate.select).toHaveBeenCalledWith('+deliveryCode');
+    expect(state.loadUpdate.exec).toHaveBeenCalled();
+    expect(state.tripModel.collection.updateOne).toHaveBeenCalled();
+    expect(state.session.withTransaction).toHaveBeenCalled();
+    expect(state.session.endSession).toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('rejects acceptance when the current accepted reservations exhaust capacity', async () => {
+    const state = setup(400);
+    const { service, module } = await state.createService();
+    await expect(
+      service.update(state.actorId, state.requestId, RequestStatus.ACCEPTED),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'CAPACITY_EXCEEDED' }),
+    });
+    expect(state.requestModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(state.loadModel.updateOne).not.toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('allows the shipper to cancel a pending request', async () => {
+    const state = setup(undefined, RequestStatus.CANCELLED);
+    const { service, module } = await state.createService();
+
+    const response = await service.cancel(state.shipperId, state.requestId);
+
+    expect(response.status).toBe(RequestStatus.CANCELLED);
+    expect(response.deliveryCode).toBeNull();
+    expect(state.tripModel.collection.updateOne).not.toHaveBeenCalled();
+    expect(state.loadUpdate.exec).toHaveBeenCalled();
+    await module.close();
+  });
+});
