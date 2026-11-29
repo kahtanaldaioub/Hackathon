@@ -594,6 +594,13 @@ occupancy.
 - `avgOccupancyPercent`: over completed and in-progress trips, the average of
   `usedKg / capacityKg` per segment, weighted equally per segment.
 - `returnTripsWithLoad`: trips with `returnOfTripId` that have at least one delivered request.
+- Before anything is delivered, `platformAvgCostPerKg` and `savingsPercent` are `null`; before any trip has started, `avgOccupancyPercent` is `null`. The frontend shows "—" instead of a number.
+
+### 5.9 Security (applies to every endpoint)
+
+- **CORS:** browsers may call the API only from the frontends in `CORS_ORIGINS` (default: `https://b4f-hackathon-frontend.vercel.app` and `http://localhost:5173`). Allowed headers: `Content-Type`, `Authorization`.
+- **Rate limits** per client IP, answered with `429` when exceeded: 100 requests/minute overall; `POST /auth/login` and `POST /auth/register` 5/minute; `POST /auth/refresh` 20/minute. The frontend shows "too many attempts, wait a minute" on `429`.
+- **Security headers** (Helmet) on every response.
 
 ---
 

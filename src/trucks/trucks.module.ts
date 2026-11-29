@@ -1,9 +1,12 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module.js';
+import { TrucksController } from './trucks.controller.js';
+import { TrucksService } from './trucks.service.js';
 
-/**
- * Owner: Muhyar. Scope: POST /trucks, GET /trucks/mine (contract 5.3).
- * Already registered in AppModule. Add controllers and providers here; every
- * model is injectable through the global ModelsModule.
- */
-@Module({})
+/** Owner: Muhyar. POST /trucks, GET /trucks/mine (contract 5.3). */
+@Module({
+  imports: [AuthModule],
+  controllers: [TrucksController],
+  providers: [TrucksService],
+})
 export class TrucksModule {}

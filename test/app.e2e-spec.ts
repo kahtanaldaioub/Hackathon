@@ -7,6 +7,7 @@ import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { vi } from 'vitest';
 import { AppModule } from './../src/app.module.js';
+import { configureApp } from './../src/app.setup.js';
 import { AuthSession } from './../src/auth/schemas/auth.schema.js';
 import { User, UserRole } from './../src/users/schemas/user.schema.js';
 import { City } from './../src/database/schemas/city.schema.js';
@@ -82,7 +83,7 @@ describe('AppController (e2e)', () => {
 
     const moduleFixture: TestingModule = await moduleBuilder.compile();
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
+    configureApp(app);
     await app.init();
   });
 
@@ -108,6 +109,48 @@ describe('AppController (e2e)', () => {
       .expect(200);
 
     expect(response.body).toEqual(cities);
+  });
+
+  it('allows CORS only for the known frontends', async () => {
+    const allowed = await request(app.getHttpServer())
+      .options('/api/cities')
+      .set('Origin', 'https://b4f-hackathon-frontend.vercel.app')
+      .set('Access-Control-Request-Method', 'GET')
+      .expect(204);
+    expect(allowed.headers['access-control-allow-origin']).toBe(
+      'https://b4f-hackathon-frontend.vercel.app',
+    );
+
+    const blocked = await request(app.getHttpServer())
+      .options('/api/cities')
+      .set('Origin', 'https://evil.example')
+      .set('Access-Control-Request-Method', 'GET');
+    expect(blocked.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('sends security headers', async () => {
+    const response = await request(app.getHttpServer()).get('/api').expect(200);
+
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.headers['x-powered-by']).toBeUndefined();
+  });
+
+  it('rate-limits sign-in attempts', async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await request(app.getHttpServer())
+        .post('/api/auth/login')
+        .send({})
+        .expect(400);
+    }
+
+    await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({})
+      .expect(429);
+  });
+
+  it('requires an access token for the profile', () => {
+    return request(app.getHttpServer()).get('/api/auth/me').expect(401);
   });
 
   it('requires an access token for user management', () => {

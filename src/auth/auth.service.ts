@@ -9,7 +9,7 @@ import { RegisterDto } from './dto/register.dto.js';
 import { AuthSession } from './schemas/auth.schema.js';
 import { User, type UserDocument } from '../users/schemas/user.schema.js';
 import { hashPassword, verifyPassword } from './password-hasher.js';
-import { RefreshTokenPayload, TokenPair } from './auth.types.js';
+import { RefreshTokenPayload, TokenPair, UserProfile } from './auth.types.js';
 import { businessError, ErrorCode } from '../common/errors.js';
 
 const JWT_ISSUER = 'nest-setup';
@@ -99,6 +99,25 @@ export class AuthService {
     }
 
     return this.toTokenResponse(user, tokens);
+  }
+
+  async me(userId: string): Promise<UserProfile> {
+    const user = Types.ObjectId.isValid(userId)
+      ? await this.users.findById(userId).exec()
+      : null;
+    if (!user) {
+      // The token is valid but the account is gone (deleted or re-seeded).
+      throw new UnauthorizedException('Account no longer exists');
+    }
+    return {
+      id: user._id.toString(),
+      email: user.email,
+      role: user.role,
+      name: user.name,
+      phone: user.phone ?? null,
+      ratingAvg: user.ratingAvg ?? null,
+      ratingCount: user.ratingCount ?? 0,
+    };
   }
 
   async logout(refreshToken: string): Promise<void> {

@@ -4,7 +4,7 @@ Where the project stands and what is left. **Read this first** if you are
 picking up the work (teammate or AI agent), and **update it** whenever you
 finish or start something. Keep it short and current; history lives in git.
 
-_Last updated: 2026-11-29 · by Claude (with Muhyar) · corridor changed to the coast route_
+_Last updated: 2026-11-29 · by Claude (with Muhyar) · driver side + security done on `feat/driver-side`_
 
 ---
 
@@ -45,58 +45,42 @@ Rules:
 
 ## Status
 
-### Done
+### Done (merged into `main`)
 
-- [x] API contract written (`docs/API_CONTRACT.md`), committed and pushed on branch `docs/api-contract` (not merged into `main` yet). `feat/foundation` is branched from it, so it includes the contract.
-- [x] Corridor changed to Latakia → Jableh → Baniyas → Tartus → Homs → Damascus, on `feat/foundation` (contract bumped to v0.2). The pushed `docs/api-contract` branch still has the old route.
-- [x] JWT auth, admin seed, user CRUD, health check (before the hackathon split)
-- [x] **Phase 0, foundation** (branch `feat/foundation`, **not committed yet**):
-  - Roles are now `admin | shipper | driver` (`user` removed). `User` has `name`, `phone` (E.164, required except for admin), `ratingAvg`, `ratingCount`.
-  - `POST /auth/register` takes `name`, `phone`, `role` (`shipper`/`driver` only); token response `user` includes `name`, `phone`. Duplicate email → `409 EMAIL_TAKEN`.
-  - All shared schemas in `src/database/schemas/`: `City`, `Truck`, `Trip` (embedded `stops`), `Load`, `TransportRequest` (collection `requests`), `Rating`. Enums in `src/database/enums.ts`.
-  - `ModelsModule` (global) registers every model.
-  - `toJsonPlugin`: `_id → id`, drops `__v` and `passwordHash`, on every schema.
-  - `src/common/errors.ts`: `ErrorCode` list + `businessError(status, code, message)` matching the contract's error shape.
-  - `src/common/capacity.ts`: `computeSegments()` and `remainingCapacityBetween()`, with tests.
-  - `src/common/delivery-code.ts`: `generateDeliveryCode()`.
-  - `GET /api/cities` (public). The corridor lives in `src/cities/corridor.ts`; on every app start the DB is synced to it (old cities deleted, current ones upserted). To change the route, edit that file only, then update the seed and the contract examples.
-  - Empty modules, already registered in `AppModule`: `trucks`, `trips`, `ratings`, `stats`, `loads`, `requests`.
-  - `npm run seed`: demo data (4 users, 2 trucks, 3 trips incl. a return trip, 3 loads, 1 accepted request):
-    - Trip A (driver1, 1500 kg): the full corridor Latakia → Damascus, 150 SYP/kg
-    - Trip B (driver2, 3000 kg refrigerated): Tartus → Homs → Damascus, 130 SYP/kg
-    - Trip C: return of trip A, Damascus → Latakia, 120 SYP/kg
-    - Open load: tomatoes 800 kg Tartus → Homs (matches A and B)
-    - Open load: potatoes 1200 kg Homs → Jableh (matches only the return trip C)
-    - Accepted request: citrus 500 kg Baniyas → Homs on trip A
-  - Lint, build, unit tests (23) and e2e tests (6) pass.
+- [x] API contract (`docs/API_CONTRACT.md`, v0.2, coastal corridor)
+- [x] JWT auth, admin seed, user CRUD, health check
+- [x] **Phase 0, foundation**: roles `admin | shipper | driver`, all shared schemas in `src/database/schemas/`, global `ModelsModule`, `toJsonPlugin`, `src/common/errors.ts`, `src/common/capacity.ts`, `GET /api/cities` (corridor in `src/cities/corridor.ts`, synced on every start), `npm run seed`
+- [x] **Qahtan**: loads (`POST /loads`, `GET /loads/mine`, `GET /loads/:id`), matching (`GET /loads/:id/matches`), accept/reject (`PATCH /requests/:id`), cancel, deliver with code + attempt limit, privacy in request responses
 
-### In progress
+### Done on `feat/driver-side` (Muhyar, not pushed yet)
 
-- Nothing. Phase 0 is waiting for review and a commit.
+- [x] **Security**
+  - CORS: only `CORS_ORIGINS` (default: `https://b4f-hackathon-frontend.vercel.app`, `http://localhost:5173`)
+  - Helmet security headers
+  - Rate limiting (`@nestjs/throttler`): 100 req/min per IP; login and register 5/min; refresh 20/min
+  - `TRUST_PROXY=true` when deployed behind a proxy, so limits see real client IPs
+  - The seed refuses to run when `NODE_ENV=production` (unless `ALLOW_SEED=true`)
+  - Shared HTTP setup in `src/app.setup.ts`, used by `main.ts` and the e2e tests
+- [x] **Bug fix:** the app did not boot on `main` (`LoadsModule`/`RequestsModule` use `JwtAuthGuard` without importing `AuthModule`). `AuthModule` is now `@Global()`, so no edit to Qahtan's folders was needed.
+- [x] `GET /auth/me`
+- [x] Trucks: `POST /trucks`, `GET /trucks/mine`
+- [x] Trips: `POST /trips` (stop rules + return-trip rules in `src/trips/trip-rules.ts`), `GET /trips/mine`, `GET /trips/:id` (owner driver or any shipper, with `segments`), `PATCH /trips/:id/status` (cancel rejects pending requests and reopens their loads, refused while a request is accepted)
+- [x] Ratings: `POST /requests/:id/rating` (own module, route under `/requests`), recomputes the rated user's `ratingAvg`/`ratingCount`
+- [x] Stats: `GET /stats/corridor` (pure calculation in `src/stats/corridor-stats.ts`; `BASELINE_COST_PER_KG`, default 250)
+- [x] Seed: 3 completed trips from two days ago (incl. a loaded return trip), 6 delivered requests, 5 ratings → stats show about 128 SYP/kg vs 250 (≈49% saving) and ≈52% occupancy
+- [x] Lint, build, unit tests (52) and e2e tests (10) pass
 
-### Next (phase 1, in parallel)
+### Still open
 
-**Muhyar (`feat/driver-side`)**
+**Qahtan**
 
-- [ ] `GET /auth/me` (contract 5.1)
-- [ ] Trucks: `POST /trucks`, `GET /trucks/mine` (5.3)
-- [ ] Trips: `POST /trips` (incl. `returnOfTripId` validation), `GET /trips/mine`, `GET /trips/:id` (with `segments` from `computeSegments`), `PATCH /trips/:id/status` (5.4)
-- [ ] Ratings: `POST /requests/:id/rating`, update `User.ratingAvg/ratingCount` (5.7)
-- [ ] Stats: `GET /stats/corridor`, `BASELINE_COST_PER_KG` in config (5.8)
-- [ ] Seed: add delivered requests and ratings so stats show real numbers
-
-**Qahtan (`feat/shipper-side`)**
-
-- [x] Loads: `POST /loads`, `GET /loads/mine`, `GET /loads/:id` (5.5)
-- [x] Matching: `GET /loads/:id/matches` (rules in contract 3.2)
-- [ ] Requests: `POST /requests`, `GET /requests/mine`, `GET /requests/incoming`, `GET /requests/:id` (5.6)
-- [x] Accept/reject `PATCH /requests/:id` (re-check capacity atomically), `POST /requests/:id/cancel`
-- [x] Deliver `POST /requests/:id/deliver` (5 wrong codes / 15 min → 429)
-- [ ] Privacy rules for phone and delivery code (contract 3.4)
+- [ ] `POST /requests` (create a request: **the demo can't work without it**), `GET /requests/mine`, `GET /requests/incoming`, `GET /requests/:id` (contract 5.6)
+- [ ] His spec files (`loads.service.spec.ts`, `requests.service.spec.ts`) fail `tsc` type checks (`as X` casts need `as unknown as X`). Tests still run; the build is not affected.
 
 **Together, at the end**
 
-- [ ] Merge both branches, run the full demo scenario end to end
+- [ ] Deploy the backend, set `CORS_ORIGINS` and `TRUST_PROXY`, point the frontend's `VITE_API_URL` at it
+- [ ] Run the full demo scenario end to end against the real database
 - [ ] Rehearse the pitch twice with a timer
 
 ---
@@ -110,6 +94,10 @@ npm run start:dev
 
 `.env` needs: `MONGODB_URI`, `JWT_SECRET` (32+ chars), `DEFAULT_ADMIN_PASSWORD`,
 and for the seed `DEMO_USER_PASSWORD` (12+ chars). Never commit `.env`.
+
+Optional: `CORS_ORIGINS` (comma-separated frontend URLs), `TRUST_PROXY=true`
+(behind a proxy), `BASELINE_COST_PER_KG` (field baseline for the stats),
+`ALLOW_SEED=true` (only to seed a production database on purpose).
 
 ```powershell
 npm run seed
@@ -140,7 +128,10 @@ npm run lint
 - `forbidNonWhitelisted` is on: sending a field that isn't in the DTO returns `400`.
 - MongoDB Atlas only accepts whitelisted IPs. If the app can't connect, add your IP in Atlas → Network Access.
 - Do not commit or push without the team lead's (Muhyar's) approval.
+- `AuthModule` is global: feature modules use `JwtAuthGuard`/`RolesGuard` without importing it.
+- Rate limits are in memory per server instance and reset on restart. Hitting `/auth/login` more than 5 times a minute (e.g. while testing in Thunder Client) returns `429`; wait a minute.
+- A new browser frontend URL (another Vercel preview, another port) must be added to `CORS_ORIGINS`, or the browser blocks its calls.
 
 ## Not verified yet
 
-- Phase 0 has not been run against the real Atlas database (connection blocked from the machine it was built on). Run `npm run start:dev`, `GET /api/cities`, then `npm run seed` once to confirm.
+- The driver-side work and the seed history have not been run against the real Atlas database (connection blocked from the machine they were built on). Run `npm run start:dev`, then `npm run seed`, then `GET /api/stats/corridor` with a demo login to confirm.

@@ -199,4 +199,34 @@ describe('AuthService', () => {
     ).rejects.toThrow('Invalid email or password');
     await module.close();
   });
+
+  it('returns the signed-in user profile without password data', async () => {
+    const { authService, module, user } = await createService();
+
+    const profile = await authService.me(user._id.toString());
+
+    expect(profile).toEqual({
+      id: user._id.toString(),
+      email,
+      role: UserRole.ADMIN,
+      name: 'Admin',
+      phone: null,
+      ratingAvg: null,
+      ratingCount: 0,
+    });
+    expect(profile).not.toHaveProperty('passwordHash');
+    await module.close();
+  });
+
+  it('rejects a valid token whose account no longer exists', async () => {
+    const { authService, module, usersModel } = await createService();
+    usersModel.findById.mockReturnValue({
+      exec: vi.fn().mockResolvedValue(null),
+    });
+
+    await expect(
+      authService.me(new Types.ObjectId().toString()),
+    ).rejects.toThrow('Account no longer exists');
+    await module.close();
+  });
 });
