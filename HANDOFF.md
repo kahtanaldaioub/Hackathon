@@ -4,7 +4,7 @@ Where the project stands and what is left. **Read this first** if you are
 picking up the work (teammate or AI agent), and **update it** whenever you
 finish or start something. Keep it short and current; history lives in git.
 
-_Last updated: 2026-11-29 · by Claude (with Muhyar) · request endpoints done on `fix/requests-endpoints`_
+_Last updated: 2026-11-29 · by Claude · all backend work merged into `main` (PRs #6 to #10)_
 
 ---
 
@@ -23,6 +23,7 @@ and `driver`. Backend: NestJS 12 (ESM) + MongoDB (Mongoose).
   - This is the **only** copy of the contract. Never copy it to another file, folder, wiki or chat; link to it instead.
   - The version on `main` is the one that counts. Contract changes go in their own small PR to `main`, never mixed into a feature branch.
 - **[AGENTS.md](AGENTS.md)**: NestJS conventions for this repo (ESM, `.js` imports, Vitest).
+- **[README.md](README.md)** (Arabic): how the backend works, security layers, race conditions, edge cases, and answers to likely judge questions. Update it when behavior changes.
 
 ## Team split (no one edits the other's folders)
 
@@ -47,42 +48,29 @@ Rules:
 
 ### Done (merged into `main`)
 
-- [x] API contract (`docs/API_CONTRACT.md`, v0.2, coastal corridor)
-- [x] JWT auth, admin seed, user CRUD, health check
+- [x] API contract (`docs/API_CONTRACT.md`, v0.2, coastal corridor), incl. auto-reject of stale requests, `408` and Swagger (PR #8)
+- [x] JWT auth, admin seed, user CRUD, health check, `GET /auth/me`
 - [x] **Phase 0, foundation**: roles `admin | shipper | driver`, all shared schemas in `src/database/schemas/`, global `ModelsModule`, `toJsonPlugin`, `src/common/errors.ts`, `src/common/capacity.ts`, `GET /api/cities` (corridor in `src/cities/corridor.ts`, synced on every start), `npm run seed`
-- [x] **Qahtan**: loads (`POST /loads`, `GET /loads/mine`, `GET /loads/:id`), matching (`GET /loads/:id/matches`), accept/reject (`PATCH /requests/:id`), cancel, deliver with code + attempt limit, privacy in request responses
-
-### Done on `feat/driver-side` (Muhyar, not pushed yet)
-
-- [x] **Security**
-  - CORS: only `CORS_ORIGINS` (default: `https://b4f-hackathon-frontend.vercel.app`, `http://localhost:5173`)
-  - Helmet security headers
-  - Rate limiting (`@nestjs/throttler`): 100 req/min per IP; login and register 5/min; refresh 20/min
-  - `TRUST_PROXY=true` when deployed behind a proxy, so limits see real client IPs
-  - The seed refuses to run when `NODE_ENV=production` (unless `ALLOW_SEED=true`)
-  - Shared HTTP setup in `src/app.setup.ts`, used by `main.ts` and the e2e tests
-- [x] **Bug fix:** the app did not boot on `main` (`LoadsModule`/`RequestsModule` use `JwtAuthGuard` without importing `AuthModule`). `AuthModule` is now `@Global()`, so no edit to Qahtan's folders was needed.
-- [x] `GET /auth/me`
-- [x] Trucks: `POST /trucks`, `GET /trucks/mine`
-- [x] Trips: `POST /trips` (stop rules + return-trip rules in `src/trips/trip-rules.ts`), `GET /trips/mine`, `GET /trips/:id` (owner driver or any shipper, with `segments`), `PATCH /trips/:id/status` (cancel rejects pending requests and reopens their loads, refused while a request is accepted)
-- [x] Ratings: `POST /requests/:id/rating` (own module, route under `/requests`), recomputes the rated user's `ratingAvg`/`ratingCount`
-- [x] Stats: `GET /stats/corridor` (pure calculation in `src/stats/corridor-stats.ts`; `BASELINE_COST_PER_KG`, default 250)
-- [x] Seed: 3 completed trips from two days ago (incl. a loaded return trip), 6 delivered requests, 5 ratings → stats show about 128 SYP/kg vs 250 (≈49% saving) and ≈52% occupancy
-- [x] Lint, build, unit tests (52) and e2e tests (10) pass
-
-### Done on `fix/requests-endpoints` (by Muhyar for Qahtan, not pushed yet)
-
-- [x] `POST /requests`: server picks the stops from the load cities, re-checks matching and capacity (same trip lock as accept), stores the price, sets `load.activeRequestId`, all in one transaction
-- [x] `GET /requests/:id` (shipper or driver on it), `GET /requests/mine` (shipper, `?status=`), `GET /requests/incoming` (driver, `?status=&tripId=`)
-- [x] `myRating` in request responses is now filled from the ratings collection
-- [x] Spec type errors fixed (`as unknown as ...`); `tsc` on the whole project is clean
-- [x] Unit tests (59) and e2e tests (10) pass
+- [x] **Qahtan, shipper side**: loads (`POST /loads`, `GET /loads/mine`, `GET /loads/:id`), matching (`GET /loads/:id/matches`), accept/reject (`PATCH /requests/:id`), cancel, deliver with code + attempt limit, privacy in request responses
+- [x] **Requests endpoints** (PR #7): `POST /requests` (server picks the stops, re-checks matching and capacity under the trip lock, one transaction), `GET /requests/:id`, `GET /requests/mine`, `GET /requests/incoming`, `myRating` filled from the ratings collection
+- [x] **Muhyar, driver side** (PR #6): trucks, trips (stop and return-trip rules in `src/trips/trip-rules.ts`, cancel rejects pending requests), ratings (`POST /requests/:id/rating`), `GET /stats/corridor`, seed with delivered history (≈128 vs 250 SYP/kg, ≈52% occupancy)
+- [x] **Security** (PR #6): CORS from `CORS_ORIGINS`, Helmet, rate limits (100/min per IP; login and register 5/min; refresh 20/min), `TRUST_PROXY`, seed refuses `NODE_ENV=production` unless `ALLOW_SEED=true`. Shared HTTP setup in `src/app.setup.ts`, used by `main.ts` and the e2e tests
+- [x] **API extras** (PR #9)
+  - `StaleRequestsJob` (`src/requests/stale-requests.job.ts`, every 5 min): rejects `pending` requests whose trip is no longer `scheduled` or past `departureTime`, and puts their loads back to `open`. One guarded transaction per request
+  - Swagger UI at `/api/docs`, OpenAPI JSON at `/api/docs-json`; DTO schemas come from the `@nestjs/swagger` plugin in `nest-cli.json`
+  - Global `LoggingInterceptor` (method, path, status, duration, user id; never bodies) and `TimeoutInterceptor` (`408 REQUEST_TIMEOUT` after `REQUEST_TIMEOUT_MS`, default 10 s), registered in `CommonModule`
+  - `GET /cities` cached in memory for one hour
+  - `@CurrentUser()` (`src/auth/current-user.decorator.ts`) replaces `@Req()` in every controller
+- [x] **Fix** (PR #10): accepting a request needs the trip to be `scheduled` with its departure still ahead (checked in the trip lock), otherwise `409 INVALID_STATUS_TRANSITION`. Rejecting stays allowed
+- [x] Lint, `tsc`, build, unit tests (77) and e2e tests (12) pass on `main`
 
 ### Still open
 
+- [ ] Update `README.md` (Arabic) with the new behavior: stale-request job, accept refused after departure, interceptors, timeout, cache, Swagger. Good judge answers: "where did you use interceptors / scheduled jobs?"
+
 **Together, at the end**
 
-- [ ] Deploy the backend, set `CORS_ORIGINS` and `TRUST_PROXY`, point the frontend's `VITE_API_URL` at it
+- [ ] Deploy the backend, set `CORS_ORIGINS` and `TRUST_PROXY`, point the frontend's `VITE_API_URL` at it. Open `/api/docs` on the deployed URL once to confirm Swagger loads
 - [ ] Run the full demo scenario end to end against the real database
 - [ ] Rehearse the pitch twice with a timer
 
@@ -100,7 +88,12 @@ and for the seed `DEMO_USER_PASSWORD` (12+ chars). Never commit `.env`.
 
 Optional: `CORS_ORIGINS` (comma-separated frontend URLs), `TRUST_PROXY=true`
 (behind a proxy), `BASELINE_COST_PER_KG` (field baseline for the stats),
-`ALLOW_SEED=true` (only to seed a production database on purpose).
+`ALLOW_SEED=true` (only to seed a production database on purpose),
+`REQUEST_TIMEOUT_MS` (default 10000, at least 1000), `SWAGGER_ENABLED=false`
+(hides `/api/docs`).
+
+API docs while the app runs: `http://localhost:3000/api/docs` (click
+**Authorize** and paste an `accessToken` from `POST /api/auth/login`).
 
 ```powershell
 npm run seed
@@ -134,7 +127,12 @@ npm run lint
 - `AuthModule` is global: feature modules use `JwtAuthGuard`/`RolesGuard` without importing it.
 - Rate limits are in memory per server instance and reset on restart. Hitting `/auth/login` more than 5 times a minute (e.g. while testing in Thunder Client) returns `429`; wait a minute.
 - A new browser frontend URL (another Vercel preview, another port) must be added to `CORS_ORIGINS`, or the browser blocks its calls.
+- **The stale-request job runs in every app instance**, including `npm run start:dev` on your machine. Pointed at the shared Atlas database, your local app also rejects other people's stale pending requests. That is the intended behavior, but don't be surprised by it while testing.
+- A `pending` request on a trip that has left can only be **rejected** (by the driver, or by the job within 5 minutes); accepting it returns `409`.
+- Swagger's DTO schemas come from the build plugin, so they appear with `npm run start:dev` / `nest build`, not in Vitest.
 
 ## Not verified yet
 
-- The driver-side work and the seed history have not been run against the real Atlas database (connection blocked from the machine they were built on). Run `npm run start:dev`, then `npm run seed`, then `GET /api/stats/corridor` with a demo login to confirm.
+- None of the backend work has been run against the real Atlas database yet (connection blocked from the machine it was built on). Run `npm run start:dev`, then `npm run seed`, then `GET /api/stats/corridor` with a demo login to confirm.
+- Swagger UI has only been checked by the e2e test (HTML and JSON are served), not opened in a browser with Helmet's security headers. Open `/api/docs` once.
+- The stale-request job has unit tests only; it has not fired against a real database.
