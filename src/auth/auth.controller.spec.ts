@@ -1,3 +1,5 @@
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { AuthController } from './auth.controller.js';
@@ -14,8 +16,12 @@ describe('AuthController', () => {
             login: vi.fn(),
             refresh: vi.fn(),
             logout: vi.fn(),
+            me: vi.fn(),
           },
         },
+        // JwtAuthGuard (on GET /auth/me) needs these to be constructed.
+        { provide: JwtService, useValue: { verifyAsync: vi.fn() } },
+        { provide: ConfigService, useValue: { getOrThrow: vi.fn() } },
       ],
     }).compile();
 

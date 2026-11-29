@@ -30,3 +30,14 @@ export interface TokenPair {
     phone: string | null;
   };
 }
+
+/** GET /auth/me */
+export interface UserProfile {
+  id: string;
+  email: string;
+  role: UserRole;
+  name: string;
+  phone: string | null;
+  ratingAvg: number | null;
+  ratingCount: number;
+}

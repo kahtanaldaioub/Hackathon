@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { MongooseModule } from '@nestjs/mongoose';
@@ -9,6 +9,11 @@ import { AuthService } from './auth.service.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { RolesGuard } from './roles.guard.js';
 
+/**
+ * Global so every feature module can use JwtAuthGuard and RolesGuard without
+ * importing this module (LoadsModule and RequestsModule rely on that).
+ */
+@Global()
 @Module({
   imports: [
     ConfigModule,

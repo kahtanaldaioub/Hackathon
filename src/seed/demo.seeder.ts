@@ -4,7 +4,12 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Types, type Model } from 'mongoose';
 import { hashPassword } from '../auth/password-hasher.js';
 import { generateDeliveryCode } from '../common/delivery-code.js';
-import { LoadStatus, RequestStatus, TruckType } from '../database/enums.js';
+import {
+  LoadStatus,
+  RequestStatus,
+  TripStatus,
+  TruckType,
+} from '../database/enums.js';
 import { City } from '../database/schemas/city.schema.js';
 import { Load } from '../database/schemas/load.schema.js';
 import { Rating } from '../database/schemas/rating.schema.js';
@@ -73,6 +78,16 @@ export class DemoSeeder {
   ) {}
 
   async run(): Promise<void> {
+    // The seed wipes trips, loads and requests: never let it touch production by accident.
+    if (
+      this.config.get<string>('NODE_ENV') === 'production' &&
+      this.config.get<string>('ALLOW_SEED') !== 'true'
+    ) {
+      throw new Error(
+        'Refusing to seed: NODE_ENV is production. Set ALLOW_SEED=true only if you really mean to wipe this database.',
+      );
+    }
+
     const password = this.config.get<string>('DEMO_USER_PASSWORD');
     if (!password || password.length < 12) {
       throw new Error(
@@ -203,9 +218,162 @@ export class DemoSeeder {
     matchedLoad.activeRequestId = accepted._id;
     await matchedLoad.save();
 
+    const history = await this.seedHistory(user, city, truck1!, truck2!);
+
     this.logger.log(
-      `Demo data ready: ${DEMO_USERS.length} users, 2 trucks, 3 trips, 3 loads, 1 accepted request`,
+      `Demo data ready: ${DEMO_USERS.length} users, 2 trucks, 3 upcoming trips, 3 loads, 1 accepted request, ` +
+        `plus ${history.trips} completed trips with ${history.delivered} delivered requests and ${history.ratings} ratings`,
     );
+  }
+
+  /**
+   * Finished trips from two days ago, with delivered requests and ratings, so
+   * GET /stats/corridor and the drivers' ratings show real numbers in the demo.
+   */
+  private async seedHistory(
+    user: Record<DemoUserKey, Types.ObjectId>,
+    city: Record<CorridorCityName, Types.ObjectId>,
+    truck1: { _id: Types.ObjectId; capacityKg: number },
+    truck2: { _id: Types.ObjectId; capacityKg: number },
+  ): Promise<{ trips: number; delivered: number; ratings: number }> {
+    const base = new Date();
+    base.setUTCDate(base.getUTCDate() - 2);
+    base.setUTCHours(5, 0, 0, 0);
+    const at = (hours: number) => new Date(base.getTime() + hours * 3_600_000);
+
+    // Driver 1: the whole corridor and back, loaded both ways.
+    const out = await this.createTrip({
+      driverId: user.driver1,
+      truck: truck1,
+      pricePerKg: 140,
+      status: TripStatus.COMPLETED,
+      stops: [
+        [city.Latakia, at(0)],
+        [city.Jableh, at(0.5)],
+        [city.Baniyas, at(1)],
+        [city.Tartus, at(1.5)],
+        [city.Homs, at(3)],
+        [city.Damascus, at(5)],
+      ],
+    });
+    const back = await this.createTrip({
+      driverId: user.driver1,
+      truck: truck1,
+      pricePerKg: 110,
+      status: TripStatus.COMPLETED,
+      returnOfTripId: out._id,
+      stops: [
+        [city.Damascus, at(8)],
+        [city.Homs, at(10)],
+        [city.Tartus, at(11.5)],
+        [city.Baniyas, at(12)],
+        [city.Jableh, at(12.5)],
+        [city.Latakia, at(13)],
+      ],
+    });
+    // Driver 2: refrigerated, Tartus → Damascus.
+    const cold = await this.createTrip({
+      driverId: user.driver2,
+      truck: truck2,
+      pricePerKg: 130,
+      status: TripStatus.COMPLETED,
+      stops: [
+        [city.Tartus, at(2)],
+        [city.Homs, at(3.5)],
+        [city.Damascus, at(5.5)],
+      ],
+    });
+
+    // [trip, shipper, product, kg, pickup order, dropoff order]
+    const shipments: [
+      typeof out,
+      DemoUserKey,
+      string,
+      number,
+      number,
+      number,
+    ][] = [
+      [out, 'shipper1', 'citrus', 600, 0, 4],
+      [out, 'shipper2', 'tomatoes', 700, 3, 5],
+      [out, 'shipper1', 'cucumbers', 500, 2, 3],
+      [back, 'shipper2', 'wheat', 900, 0, 2],
+      [back, 'shipper1', 'potatoes', 500, 1, 4],
+      [cold, 'shipper2', 'citrus', 1800, 0, 2],
+    ];
+    const delivered: Types.ObjectId[] = [];
+    for (const [trip, shipper, productType, weightKg, from, to] of shipments) {
+      const pickup = trip.stops[from]!;
+      const dropoff = trip.stops[to]!;
+      const load = await this.loads.create({
+        ownerId: user[shipper],
+        productType,
+        weightKg,
+        pickupCityId: pickup.cityId,
+        dropoffCityId: dropoff.cityId,
+        readyTime: new Date(pickup.expectedTime.getTime() - 3_600_000),
+        status: LoadStatus.DELIVERED,
+      });
+      const request = await this.requests.create({
+        loadId: load._id,
+        tripId: trip._id,
+        shipperId: user[shipper],
+        driverId: trip.driverId,
+        pickupStopId: pickup._id,
+        dropoffStopId: dropoff._id,
+        pickupOrder: pickup.order,
+        dropoffOrder: dropoff.order,
+        productType,
+        weightKg,
+        pricePerKg: trip.pricePerKg,
+        totalPrice: trip.pricePerKg * weightKg,
+        status: RequestStatus.DELIVERED,
+        deliveryCode: generateDeliveryCode(),
+        acceptedAt: new Date(pickup.expectedTime.getTime() - 6 * 3_600_000),
+        deliveredAt: dropoff.expectedTime,
+      });
+      load.activeRequestId = request._id;
+      await load.save();
+      delivered.push(request._id);
+    }
+
+    // [shipment index, from, to, score, comment]
+    const reviews: [number, DemoUserKey, DemoUserKey, number, string | null][] =
+      [
+        [0, 'shipper1', 'driver1', 5, 'وصلت الحمضيات بوقتها'],
+        [1, 'shipper2', 'driver1', 4, null],
+        [5, 'shipper2', 'driver2', 5, 'البراد ممتاز'],
+        [0, 'driver1', 'shipper1', 5, null],
+        [1, 'driver1', 'shipper2', 5, null],
+      ];
+    await this.ratings.create(
+      reviews.map(([shipment, from, to, score, comment]) => ({
+        requestId: delivered[shipment],
+        fromUserId: user[from],
+        toUserId: user[to],
+        score,
+        comment,
+      })),
+    );
+    const scoresByUser = new Map<DemoUserKey, number[]>();
+    for (const [, , to, score] of reviews) {
+      scoresByUser.set(to, [...(scoresByUser.get(to) ?? []), score]);
+    }
+    for (const [key, scores] of scoresByUser) {
+      const avg = scores.reduce((sum, s) => sum + s, 0) / scores.length;
+      await this.users
+        .updateOne(
+          { _id: user[key] },
+          {
+            $set: {
+              ratingAvg: Math.round(avg * 10) / 10,
+              ratingCount: scores.length,
+            },
+          },
+        )
+        .exec();
+    }
+
+    return { trips: 3, delivered: delivered.length, ratings: reviews.length };
   }
 
   private async reset(): Promise<void> {
@@ -255,6 +423,7 @@ export class DemoSeeder {
     driverId: Types.ObjectId;
     truck: { _id: Types.ObjectId; capacityKg: number };
     pricePerKg: number;
+    status?: TripStatus;
     returnOfTripId?: Types.ObjectId;
     stops: [Types.ObjectId, Date][];
   }) {
@@ -265,6 +434,7 @@ export class DemoSeeder {
       truckId: input.truck._id,
       capacityKg: input.truck.capacityKg,
       pricePerKg: input.pricePerKg,
+      status: input.status ?? TripStatus.SCHEDULED,
       returnOfTripId: input.returnOfTripId ?? null,
       stops: input.stops.map(([cityId, expectedTime], order) => ({
         order,
