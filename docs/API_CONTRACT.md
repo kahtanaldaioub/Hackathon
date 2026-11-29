@@ -29,7 +29,7 @@ change this file first (in a PR the team sees) before changing behavior.
 
 Uses the JWT auth that already exists in `src/auth`.
 
-- Every endpoint except `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /cities` and `GET /health` needs:
+- Every endpoint except `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /cities`, `GET /health` and the API docs (`GET /docs`) needs:
   `Authorization: Bearer <accessToken>`
 - The access token carries `sub` (user id) and `role`. The backend reads the
   current user from the token, so **no endpoint takes the current user's id**
@@ -71,6 +71,7 @@ machine-readable `code` for business errors:
 | `401` | Missing, invalid or expired access token |
 | `403` | Wrong role, or the resource belongs to someone else |
 | `404` | Resource does not exist |
+| `408` | The server took longer than 10 s to answer (`code: "REQUEST_TIMEOUT"`). Safe to retry a read; for a write, reload the resource first |
 | `409` | Valid request, but the current state does not allow it (see codes per endpoint) |
 | `429` | Rate limited (e.g. too many delivery-code attempts) |
 
@@ -90,7 +91,8 @@ type RequestStatus = 'pending' | 'accepted' | 'rejected' | 'delivered' | 'cancel
 
 ```
 Request:  pending ──accept──▶ accepted ──deliver(code)──▶ delivered
-             │  └──reject──▶ rejected
+             │  ├──reject──▶ rejected
+             │  └──trip left, no answer (automatic)──▶ rejected
              └──cancel (shipper)──▶ cancelled
 
 Load:     open ──request accepted──▶ matched ──request delivered──▶ delivered
@@ -105,6 +107,9 @@ Rules:
 
 - A load has **at most one active request** (`pending` or `accepted`) at a time.
 - Only `scheduled` trips accept new requests and appear in matches.
+- A `pending` request is **rejected automatically** once its trip is no longer
+  `scheduled` or its `departureTime` has passed, and its load goes back to
+  `open`. The server checks every 5 minutes, so it can take up to 5 minutes.
 
 ---
 
@@ -538,6 +543,12 @@ Requests on the current driver's trips. Query: `status` (optional, e.g.
 
 **200** → `Request` · **409** `INVALID_STATUS_TRANSITION`, `CAPACITY_EXCEEDED`
 
+**Unanswered requests:** if the driver neither accepts nor rejects before
+the trip leaves (`departureTime` passed, or the trip is no longer
+`scheduled`), the server rejects the request within 5 minutes and the load
+goes back to `open`, so the shipper can request another trip. The frontend
+shows it like any other `rejected` request.
+
 #### `POST /requests/:id/cancel` (shipper who owns it)
 
 Only from `pending`. The load goes back to `open`.
@@ -601,6 +612,15 @@ occupancy.
 - **CORS:** browsers may call the API only from the frontends in `CORS_ORIGINS` (default: `https://b4f-hackathon-frontend.vercel.app` and `http://localhost:5173`). Allowed headers: `Content-Type`, `Authorization`.
 - **Rate limits** per client IP, answered with `429` when exceeded: 100 requests/minute overall; `POST /auth/login` and `POST /auth/register` 5/minute; `POST /auth/refresh` 20/minute. The frontend shows "too many attempts, wait a minute" on `429`.
 - **Security headers** (Helmet) on every response.
+- **Timeout:** a request that takes longer than 10 s is answered with `408 REQUEST_TIMEOUT` (`REQUEST_TIMEOUT_MS` on the server).
+
+### 5.10 API docs (Swagger)
+
+`GET /docs` (public) serves Swagger UI, and `GET /docs-json` the OpenAPI
+document. It lists every endpoint with its body and query fields, and lets
+you try them after pasting an access token in **Authorize**. This file stays
+the source of truth for business rules and error codes. The server can turn
+the docs off with `SWAGGER_ENABLED=false`.
 
 ---
 
