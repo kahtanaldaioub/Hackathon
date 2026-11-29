@@ -4,6 +4,7 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
+import { timingSafeEqual } from 'node:crypto';
 import { Types, type ClientSession, type Model } from 'mongoose';
 import {
   computeSegments,
@@ -32,6 +33,18 @@ import type { UpdateRequestDto } from './dto/update-request.dto.js';
 
 type ActionStatus =
   RequestStatus.ACCEPTED | RequestStatus.REJECTED | RequestStatus.CANCELLED;
+
+interface DeliveryFailure {
+  status: HttpStatus;
+  code: ErrorCode;
+  message: string;
+}
+
+type DeliveryOutcome =
+  { response: RequestResponse } | { failure: DeliveryFailure };
+
+const DELIVERY_ATTEMPT_LIMIT = 5;
+const DELIVERY_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 
 export interface RequestResponse {
   id: string;
@@ -82,6 +95,41 @@ export class RequestsService {
     );
   }
 
+  async deliver(
+    driverId: string,
+    id: string,
+    deliveryCode: string,
+  ): Promise<RequestResponse> {
+    const requestId = toObjectId(id);
+    const session = await this.requests.db.startSession();
+    try {
+      let outcome: DeliveryOutcome | undefined;
+      await session.withTransaction(async () => {
+        outcome = await this.deliverInTransaction(
+          session,
+          toObjectId(driverId),
+          requestId,
+          deliveryCode,
+        );
+      });
+      if (!outcome) {
+        throw new InternalServerErrorException(
+          'Delivery attempt completed without a result',
+        );
+      }
+      if ('failure' in outcome) {
+        throw businessError(
+          outcome.failure.status,
+          outcome.failure.code,
+          outcome.failure.message,
+        );
+      }
+      return outcome.response;
+    } finally {
+      await session.endSession();
+    }
+  }
+
   private async transition(
     actorId: string,
     id: string,
@@ -130,7 +178,6 @@ export class RequestsService {
         'Request not found',
       );
     }
-
     this.assertAuthorized(request, actorId, actorRole);
     if (request.status !== RequestStatus.PENDING) {
       throw businessError(
@@ -238,6 +285,160 @@ export class RequestsService {
       actorRole,
       session,
     );
+  }
+
+  private async deliverInTransaction(
+    session: ClientSession,
+    driverId: Types.ObjectId,
+    requestId: Types.ObjectId,
+    deliveryCode: string,
+  ): Promise<DeliveryOutcome> {
+    const request = await this.requests
+      .findById(requestId)
+      .select('+deliveryCode +deliveryAttempts +deliveryAttemptsWindowStart')
+      .session(session)
+      .exec();
+    if (!request) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.REQUEST_NOT_FOUND,
+        'Request not found',
+      );
+    }
+    this.assertAuthorized(request, driverId, UserRole.DRIVER);
+    if (request.status !== RequestStatus.ACCEPTED) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        'Only accepted requests can be delivered',
+      );
+    }
+
+    const now = new Date();
+    const windowStart =
+      request.deliveryAttemptsWindowStart instanceof Date
+        ? request.deliveryAttemptsWindowStart
+        : null;
+    const attemptsSoFar = request.deliveryAttempts ?? 0;
+    const inCurrentWindow =
+      windowStart !== null &&
+      now.getTime() - windowStart.getTime() < DELIVERY_ATTEMPT_WINDOW_MS;
+    if (inCurrentWindow && attemptsSoFar >= DELIVERY_ATTEMPT_LIMIT) {
+      return {
+        failure: {
+          status: HttpStatus.TOO_MANY_REQUESTS,
+          code: ErrorCode.TOO_MANY_ATTEMPTS,
+          message: 'Too many incorrect delivery codes; try again later',
+        },
+      };
+    }
+
+    if (!deliveryCodesEqual(deliveryCode, request.deliveryCode)) {
+      const attempts = inCurrentWindow ? attemptsSoFar + 1 : 1;
+      const result = await this.requests
+        .updateOne(
+          { _id: request._id, status: RequestStatus.ACCEPTED },
+          {
+            $set: {
+              deliveryAttempts: attempts,
+              deliveryAttemptsWindowStart: inCurrentWindow ? windowStart : now,
+            },
+          },
+          { session },
+        )
+        .exec();
+      if (result.modifiedCount !== 1) {
+        throw businessError(
+          HttpStatus.CONFLICT,
+          ErrorCode.INVALID_STATUS_TRANSITION,
+          'Request is no longer accepted',
+        );
+      }
+      return {
+        failure: {
+          status: HttpStatus.BAD_REQUEST,
+          code: ErrorCode.INVALID_DELIVERY_CODE,
+          message: 'The delivery code is incorrect',
+        },
+      };
+    }
+
+    const load = await this.loads
+      .findById(request.loadId)
+      .session(session)
+      .exec();
+    if (!load) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.LOAD_NOT_FOUND,
+        'Load not found',
+      );
+    }
+    if (load.activeRequestId?.toString() !== request._id.toString()) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        'Request is no longer active on its load',
+      );
+    }
+
+    const updatedRequest = await this.requests
+      .findOneAndUpdate(
+        { _id: request._id, status: RequestStatus.ACCEPTED },
+        {
+          $set: {
+            status: RequestStatus.DELIVERED,
+            deliveredAt: now,
+            deliveryAttempts: 0,
+            deliveryAttemptsWindowStart: null,
+          },
+        },
+        { new: true, session },
+      )
+      .select('+deliveryCode')
+      .exec();
+    if (!updatedRequest) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        'Request is no longer accepted',
+      );
+    }
+
+    const loadResult = await this.loads
+      .updateOne(
+        { _id: load._id, activeRequestId: request._id },
+        { $set: { status: LoadStatus.DELIVERED } },
+        { session },
+      )
+      .exec();
+    if (loadResult.modifiedCount !== 1) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        'Request is no longer active on its load',
+      );
+    }
+
+    const trip = await this.trips
+      .findById(request.tripId)
+      .session(session)
+      .exec();
+    if (!trip) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.TRIP_NOT_FOUND,
+        'Trip not found',
+      );
+    }
+    return {
+      response: await this.serializeRequest(
+        updatedRequest,
+        trip,
+        UserRole.DRIVER,
+        session,
+      ),
+    };
   }
 
   private assertAuthorized(
@@ -436,6 +637,16 @@ function toObjectId(id: string): Types.ObjectId {
     );
   }
   return new Types.ObjectId(id);
+}
+
+function deliveryCodesEqual(
+  provided: string,
+  stored: string | null | undefined,
+): boolean {
+  if (!/^\d{6}$/.test(provided) || !stored || !/^\d{6}$/.test(stored)) {
+    return false;
+  }
+  return timingSafeEqual(Buffer.from(provided), Buffer.from(stored));
 }
 
 function serializeStop(
