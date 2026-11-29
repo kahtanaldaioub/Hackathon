@@ -15,6 +15,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { UserRole } from '../users/schemas/user.schema.js';
+import { DeliverRequestDto } from './dto/deliver-request.dto.js';
 import { UpdateRequestDto } from './dto/update-request.dto.js';
 import { RequestsService } from './requests.service.js';
 
@@ -46,5 +47,20 @@ export class RequestsController {
   @HttpCode(HttpStatus.OK)
   cancel(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
     return this.requestsService.cancel(request.user.sub, id);
+  }
+
+  @Post(':id/deliver')
+  @Roles(UserRole.DRIVER)
+  @HttpCode(HttpStatus.OK)
+  deliver(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() deliverRequestDto: DeliverRequestDto,
+  ) {
+    return this.requestsService.deliver(
+      request.user.sub,
+      id,
+      deliverRequestDto.deliveryCode,
+    );
   }
 }

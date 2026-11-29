@@ -25,8 +25,14 @@ function query<T>(value: T) {
 }
 
 function setup(
-  reservedWeight?: number,
-  updatedStatus: RequestStatus = RequestStatus.ACCEPTED,
+  options: {
+    reservedWeight?: number;
+    requestStatus?: RequestStatus;
+    updatedStatus?: RequestStatus;
+    deliveryCode?: string | null;
+    deliveryAttempts?: number;
+    deliveryAttemptsWindowStart?: Date | null;
+  } = {},
 ) {
   const shipperId = new Types.ObjectId();
   const driverId = new Types.ObjectId();
@@ -53,8 +59,10 @@ function setup(
     weightKg: 700,
     pricePerKg: 10,
     totalPrice: 7000,
-    status: RequestStatus.PENDING,
-    deliveryCode: null,
+    status: options.requestStatus ?? RequestStatus.PENDING,
+    deliveryCode: options.deliveryCode ?? null,
+    deliveryAttempts: options.deliveryAttempts ?? 0,
+    deliveryAttemptsWindowStart: options.deliveryAttemptsWindowStart ?? null,
     acceptedAt: null,
     deliveredAt: null,
     get: () => now,
@@ -97,21 +105,26 @@ function setup(
     weightKg: 700,
     pricePerKg: 10,
     totalPrice: 7000,
-    status: updatedStatus,
-    deliveryCode: updatedStatus === RequestStatus.ACCEPTED ? '048213' : null,
-    acceptedAt: updatedStatus === RequestStatus.ACCEPTED ? now : null,
-    deliveredAt: null,
+    status: options.updatedStatus ?? RequestStatus.ACCEPTED,
+    deliveryCode:
+      options.updatedStatus === RequestStatus.DELIVERED
+        ? (options.deliveryCode ?? '048213')
+        : (options.deliveryCode ?? null),
+    deliveryAttempts: 0,
+    deliveryAttemptsWindowStart: null,
+    acceptedAt: options.updatedStatus === RequestStatus.ACCEPTED ? now : null,
+    deliveredAt: options.updatedStatus === RequestStatus.DELIVERED ? now : null,
     get: () => now,
   } as TransportRequestDocument;
   const reservations =
-    reservedWeight === undefined
+    options.reservedWeight === undefined
       ? []
       : [
           {
             tripId,
             pickupOrder: 0,
             dropoffOrder: 1,
-            weightKg: reservedWeight,
+            weightKg: options.reservedWeight,
             status: RequestStatus.ACCEPTED,
           },
         ];
@@ -136,11 +149,13 @@ function setup(
     endSession: vi.fn().mockResolvedValue(undefined),
   };
   const loadUpdate = query({ modifiedCount: 1 });
+  const attemptUpdate = query({ modifiedCount: 1 });
   const requestUpdate = query(updatedRequest);
   const requestModel = {
     db: { startSession: vi.fn().mockResolvedValue(session) },
     findById: vi.fn().mockReturnValue(query(request)),
     find: vi.fn().mockReturnValue(query(reservations)),
+    updateOne: vi.fn().mockReturnValue(attemptUpdate),
     findOneAndUpdate: vi.fn().mockReturnValue(requestUpdate),
   };
   const loadModel = {
@@ -167,6 +182,7 @@ function setup(
     request,
     requestModel,
     requestUpdate,
+    attemptUpdate,
     loadModel,
     loadUpdate,
     tripModel,
@@ -222,7 +238,7 @@ describe('RequestsService actions', () => {
   });
 
   it('rejects acceptance when the current accepted reservations exhaust capacity', async () => {
-    const state = setup(400);
+    const state = setup({ reservedWeight: 400 });
     const { service, module } = await state.createService();
     await expect(
       service.update(state.actorId, state.requestId, RequestStatus.ACCEPTED),
@@ -235,15 +251,109 @@ describe('RequestsService actions', () => {
   });
 
   it('allows the shipper to cancel a pending request', async () => {
-    const state = setup(undefined, RequestStatus.CANCELLED);
+    const state = setup({ updatedStatus: RequestStatus.CANCELLED });
     const { service, module } = await state.createService();
 
     const response = await service.cancel(state.shipperId, state.requestId);
 
     expect(response.status).toBe(RequestStatus.CANCELLED);
     expect(response.deliveryCode).toBeNull();
+    expect(response.driver.phone).toBeNull();
+    expect(response.shipper.phone).toBeNull();
     expect(state.tripModel.collection.updateOne).not.toHaveBeenCalled();
     expect(state.loadUpdate.exec).toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('delivers an accepted request with the correct code and keeps the code hidden from the driver', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      updatedStatus: RequestStatus.DELIVERED,
+      deliveryCode: '048213',
+    });
+    const { service, module } = await state.createService();
+
+    const response = await service.deliver(
+      state.actorId,
+      state.requestId,
+      '048213',
+    );
+
+    expect(response.status).toBe(RequestStatus.DELIVERED);
+    expect(response.deliveryCode).toBeNull();
+    expect(response.shipper.phone).toBe('+963900000002');
+    expect(state.loadUpdate.exec).toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('records incorrect attempts and blocks requests after five attempts in the window', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      deliveryCode: '048213',
+      deliveryAttempts: 4,
+      deliveryAttemptsWindowStart: new Date(Date.now() - 60_000),
+    });
+    const { service, module } = await state.createService();
+
+    await expect(
+      service.deliver(state.actorId, state.requestId, '999999'),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'INVALID_DELIVERY_CODE' }),
+    });
+    expect(state.requestModel.updateOne).toHaveBeenCalledWith(
+      expect.any(Object),
+      {
+        $set: expect.objectContaining({
+          deliveryAttempts: 5,
+        }),
+      },
+      expect.any(Object),
+    );
+    await module.close();
+  });
+
+  it('returns 429 once five incorrect attempts have already occurred in the window', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      deliveryCode: '048213',
+      deliveryAttempts: 5,
+      deliveryAttemptsWindowStart: new Date(Date.now() - 60_000),
+    });
+    const { service, module } = await state.createService();
+
+    await expect(
+      service.deliver(state.actorId, state.requestId, '048213'),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'TOO_MANY_ATTEMPTS' }),
+    });
+    expect(state.requestModel.updateOne).not.toHaveBeenCalled();
+    expect(state.loadModel.updateOne).not.toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('starts a new attempt window after 15 minutes', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      deliveryCode: '048213',
+      deliveryAttempts: 5,
+      deliveryAttemptsWindowStart: new Date(Date.now() - 16 * 60_000),
+    });
+    const { service, module } = await state.createService();
+
+    await expect(
+      service.deliver(state.actorId, state.requestId, '999999'),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'INVALID_DELIVERY_CODE' }),
+    });
+    expect(state.requestModel.updateOne).toHaveBeenCalledWith(
+      expect.any(Object),
+      {
+        $set: expect.objectContaining({
+          deliveryAttempts: 1,
+        }),
+      },
+      expect.any(Object),
+    );
     await module.close();
   });
 });
