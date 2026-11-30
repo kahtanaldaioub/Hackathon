@@ -10,7 +10,9 @@ import { AppModule } from './../src/app.module.js';
 import { configureApp } from './../src/app.setup.js';
 import { AuthSession } from './../src/auth/schemas/auth.schema.js';
 import { User, UserRole } from './../src/users/schemas/user.schema.js';
+import { AuditLog } from './../src/database/schemas/audit-log.schema.js';
 import { City } from './../src/database/schemas/city.schema.js';
+import { IdempotencyKey } from './../src/database/schemas/idempotency-key.schema.js';
 import { Load } from './../src/database/schemas/load.schema.js';
 import { Rating } from './../src/database/schemas/rating.schema.js';
 import { TransportRequest } from './../src/database/schemas/request.schema.js';
@@ -77,6 +79,8 @@ describe('AppController (e2e)', () => {
       Load.name,
       TransportRequest.name,
       Rating.name,
+      AuditLog.name,
+      IdempotencyKey.name,
     ]) {
       moduleBuilder.overrideProvider(getModelToken(name)).useValue({});
     }

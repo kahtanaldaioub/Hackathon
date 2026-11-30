@@ -1,7 +1,12 @@
 import { Global, Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { User, UserSchema } from '../users/schemas/user.schema.js';
+import { AuditLog, AuditLogSchema } from './schemas/audit-log.schema.js';
 import { City, CitySchema } from './schemas/city.schema.js';
+import {
+  IdempotencyKey,
+  IdempotencyKeySchema,
+} from './schemas/idempotency-key.schema.js';
 import { Load, LoadSchema } from './schemas/load.schema.js';
 import { Rating, RatingSchema } from './schemas/rating.schema.js';
 import {
@@ -19,6 +24,8 @@ const models = MongooseModule.forFeature([
   { name: Load.name, schema: LoadSchema },
   { name: TransportRequest.name, schema: TransportRequestSchema },
   { name: Rating.name, schema: RatingSchema },
+  { name: AuditLog.name, schema: AuditLogSchema },
+  { name: IdempotencyKey.name, schema: IdempotencyKeySchema },
 ]);
 
 /**

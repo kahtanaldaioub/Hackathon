@@ -1,139 +1,335 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# كاسكال · KASKAL: الباك إند
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+> «كاسكال» كلمة سومرية بمعنى **الطريق والرحلة والقافلة**.
+> منصة بتطابق حمولات المزارعين مع شاحنات **ماشية أصلاً** على الطريق، فبتعبّي المكان الفاضي بالشاحنة، وبرحلة الرجعة كمان، وبتنزّل كلفة الكيلو.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+هالملف بيشرح الباك إند: شو استخدمنا، كيف رتّبناه، وكيف تعاملنا مع الحالات الصعبة. الهدف إنه كل واحد بالفريق يقدر يجاوب إذا انسألنا.
 
-## Description
+- **تفاصيل كل رابط (API):** [docs/API_CONTRACT.md](docs/API_CONTRACT.md)
+- **وين وصلنا وشو باقي:** [HANDOFF.md](HANDOFF.md)
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+---
 
-## Project setup
+## 1. الفكرة باختصار
 
-```bash
-$ npm install
+- **المشكلة:** شاحنات كتير بتفرّغ حمولتها وبترجع فاضية، أو بتمشي نص فاضية. الرحلة مدفوعة كاملة، والمزارع هو اللي بيتحمّل الكلفة.
+- **الحل:** السواق بينزّل رحلته بمحطاتها، وصاحب الحمولة بيلاقي شاحنة رايحة بطريقه. كل حمولة بتاخد **بس القطعة اللي بدها ياها من الطريق**.
+- **الممر (MVP):** اللاذقية ← جبلة ← بانياس ← طرطوس ← حمص ← دمشق.
+- **الأدوار:** `shipper` (مزارع أو تاجر عنده حمولة) و`driver` (سواق شاحنة)، و`admin` للإدارة.
+
+**سيناريو الديمو كامل:** صاحب الحمولة بيضيف حمولة ← بيشوف الشاحنات المناسبة ← بيطلب ← السواق بيقبل ← صاحب الحمولة بياخد كود التسليم ← السواق بيسلّم بالكود ← تقييم ← الإحصائيات بتتحدّث.
+
+---
+
+## 2. التقنيات
+
+| الطبقة | شو استخدمنا | ليش |
+| --- | --- | --- |
+| الإطار | **NestJS 12** + TypeScript (ESM) | هيكلة واضحة (modules/controllers/services)، و dependency injection بيسهّل الاختبار |
+| الداتابيز | **MongoDB Atlas** + Mongoose 9 | المحطات بتنحفظ جوّا مستند الرحلة نفسه، وAtlas بيدعم الـ transactions |
+| تسجيل الدخول | JWT عبر `@nestjs/jwt`: access token و refresh token | بدون sessions بالسيرفر، والتوكن قصير العمر |
+| تشفير كلمات السر | `scrypt` من مكتبة Node نفسها | خوارزمية بطيئة عن قصد ضد التخمين، وبدون مكتبة خارجية |
+| التحقق من المدخلات | `class-validator` + `ValidationPipe` | كل رابط إله DTO بيحدد الحقول المسموحة |
+| الحماية | `helmet`، CORS، `@nestjs/throttler` | هيدرات أمان، وسماح لموقع الفرونت بس، وحد للطلبات |
+| الاختبارات | Vitest + Supertest | اختبارات للمنطق، واختبارات e2e للتطبيق كامل |
+| جودة الكود | oxlint (type-aware) + Prettier | |
+| المراقبة | NestJS Observe | تتبّع الأخطاء والطلبات البطيئة على السيرفر المرفوع |
+
+---
+
+## 3. هيكلة المشروع
+
+نمط NestJS النظامي: **كل ميزة بمجلد لحالها** فيه `module` و`controller` و`service` و`dto` واختبارات.
+
+```
+src/
+  main.ts, app.setup.ts     تشغيل السيرفر: البادئة /api، Helmet، CORS
+  app.module.ts             ربط كل الـ modules
+
+  common/                   مشترك بين الكل
+    capacity.ts             حساب السعة لكل قطعة من الطريق (دوال بلا داتابيز)
+    errors.ts               أكواد الأخطاء وشكلها الموحّد
+    delivery-code.ts        توليد كود التسليم
+    filters/, pipes/        فلتر الأخطاء وأداة التحقق العامة
+  database/                 الجداول (schemas) والـ enums، مسجّلة مرة وحدة (global)
+  config/                   قراءة متغيّرات البيئة والتحقق منها
+
+  auth/                     التسجيل، الدخول، التوكنات، الحراس (guards)
+  users/                    إدارة المستخدمين (للأدمن)
+  cities/                   مدن الممر
+  trucks/                   شاحنات السواق
+  trips/                    الرحلات، المحطات، رحلة العودة، تغيير الحالة
+  loads/                    الحمولات والمطابقة
+  requests/                 طلبات النقل: إنشاء، قبول/رفض، إلغاء، تسليم
+  ratings/                  التقييمات
+  stats/                    أرقام العرض (كلفة الكيلو، الإشغال)
+  seed/                     بيانات الديمو
 ```
 
-## Compile and run the project
+**القواعد الحساسة مفصولة كدوال لحالها بدون داتابيز،** فاختبارها دقيق وسهل:
+- `common/capacity.ts`: حساب السعة.
+- `trips/trip-rules.ts`: قواعد المحطات ورحلة العودة وتغيير الحالة.
+- `stats/corridor-stats.ts`: حسابات الإحصائيات.
 
-```bash
-# development
-$ npm run start
+---
 
-# watch mode
-$ npm run start:dev
+## 4. الروابط (كلها بتبلش بـ `/api`)
 
-# production mode
-$ npm run start:prod
+| القسم | الروابط | مين |
+| --- | --- | --- |
+| الحساب | `POST /auth/register`، `/auth/login`، `/auth/refresh`، `/auth/logout`، `GET /auth/me` | الكل |
+| المدن | `GET /cities` | عام |
+| الشاحنات | `POST /trucks`، `GET /trucks/mine` | سواق |
+| الرحلات | `POST /trips`، `GET /trips/mine`، `GET /trips/:id`، `PATCH /trips/:id/status` | سواق (وصاحب الحمولة بيشوف الرحلة) |
+| الحمولات | `POST /loads`، `GET /loads/mine`، `GET /loads/:id`، `GET /loads/:id/matches` | صاحب حمولة |
+| الطلبات | `POST /requests`، `GET /requests/mine`، `GET /requests/incoming`، `GET /requests/:id`، `PATCH /requests/:id`، `POST /requests/:id/cancel`، `POST /requests/:id/deliver` | حسب الدور |
+| التقييم | `POST /requests/:id/rating` | الطرفين بعد التسليم |
+| الإحصائيات | `GET /stats/corridor` | أي مستخدم مسجّل |
+| النظام | `GET /health`، `/users/*` (للأدمن) | |
+
+---
+
+## 5. البيانات
+
+| المجموعة | أهم الحقول | ملاحظة |
+| --- | --- | --- |
+| `users` | email، passwordHash، role، name، phone، ratingAvg، ratingCount | كلمة السر ما بتطلع بأي رد |
+| `cities` | name، nameEn، corridorOrder | بتتزامن مع الممر كل ما يشتغل السيرفر |
+| `trucks` | driverId، type، capacityKg، plateNumber | |
+| `trips` | driverId، truckId، capacityKg، pricePerKg، **stops[]**، status، returnOfTripId | المحطات **جوّا** الرحلة |
+| `loads` | ownerId، productType، weightKg، pickup/dropoff، readyTime، status، activeRequestId | |
+| `requests` | loadId، tripId، shipperId، driverId، pickup/dropoff order، السعر، الحالة، deliveryCode | الكود مخفي من الاستعلامات العادية |
+| `ratings` | requestId، fromUserId، toUserId، score | فهرس فريد: تقييم وحدة لكل شخص بكل طلب |
+
+**قرارات تصميم:**
+- **المحطات جوّا الرحلة**، لأنها دايماً بتنقرأ معها، وهيك بنتجنب join.
+- **بعض الحقول مكررة عن قصد.** مثلاً `driverId` بالطلب، و`pickupOrder` و`dropoffOrder`، لحتى "طلباتي" و"الطلبات الواردة" وحساب السعة يصيروا باستعلام واحد بدون ما نجيب الرحلة.
+- **السعر بينحفظ مع الطلب لحظة إنشائه.** إذا السواق غيّر سعره بعدين، الطلبات القديمة ما بتتأثر.
+- **سعة الشاحنة بتنحفظ مع الرحلة.** تعديل الشاحنة بعدين ما بيخرب رحلات قائمة.
+
+---
+
+## 6. قواعد العمل (كلها بالسيرفر بس)
+
+> الفرونت ما بيحسب سعر ولا سعة ولا مطابقة، بس بيعرض اللي بيرجعه السيرفر. هيك ما في احتمال يطلع رقمين مختلفين قدام المستخدم.
+
+**السعة لكل قطعة:**
+- رحلة فيها المحطات 0 ← 1 ← 2 ← 3 إلها 3 قطع.
+- الطلب من محطة `i` لمحطة `j` بياخد القطع من `i` لـ `j-1` بس.
+- المتبقي بكل قطعة = سعة الشاحنة − أوزان الطلبات **المقبولة أو المسلّمة** عليها.
+- **الطلب المعلّق ما بيحجز مكان.** ليش؟ لأن السواق ممكن يرفضه، وما منحب الشاحنة تبيّن ممتلئة بطلبات ممكن ما تصير.
+
+**المطابقة** (الرحلة بتناسب الحمولة إذا تحققت كل الشروط):
+1. الرحلة لسا ما انطلقت (`scheduled`).
+2. فيها محطة بمدينة التحميل، وبعدها محطة بمدينة التفريغ.
+3. الشاحنة بتوصل لمحطة التحميل **بعد** ما تجهز البضاعة.
+4. في مكان كافي على كل القطع المطلوبة.
+5. السواق مش هو نفسه صاحب الحمولة.
+
+الترتيب: الأرخص أول، وبعدين الأبكر.
+
+- **السعر:** سعر الكيلو × الوزن، كرقم صحيح بالليرة.
+- **رحلة العودة:** بتنقبل إذا كانت لنفس السواق، والرحلة الأصلية مش ملغاة، وبتبلش من المدينة اللي انتهت فيها الأصلية، وبتنطلق بعد ما الأصلية توصل.
+
+**الحالات:**
+```
+الطلب:   pending → accepted → delivered      (أو rejected، أو cancelled من صاحب الحمولة)
+الحمولة: open → matched → delivered          (بترجع open إذا انرفض الطلب أو انلغى)
+الرحلة:  scheduled → in_progress → completed (أو cancelled قبل الانطلاق)
 ```
 
-## Run tests
+---
 
-```bash
-# unit tests
-$ npm run test
+## 7. طبقات الحماية
 
-# e2e tests
-$ npm run test:e2e
+| الطبقة | التفاصيل |
+| --- | --- |
+| كلمات السر | `scrypt` مع salt عشوائي لكل مستخدم، ومقارنة بوقت ثابت (`timingSafeEqual`)، والحد الأدنى 12 حرف |
+| التوكنات | access token لـ 15 دقيقة، و refresh token لـ 30 يوم. التحقق من الخوارزمية والمُصدر والجمهور. السيرفر ما بيشتغل إذا السر أقصر من 32 حرف |
+| تدوير الـ refresh token | كل تجديد بيعطي توكن جديد والقديم بيبطل. التوكن مخزّن كـ hash بالداتابيز، وبينحذف لحاله لما تخلص مدته |
+| الصلاحيات | `JwtAuthGuard` بيتأكد من التوكن، و`RolesGuard` مع `@Roles` بيتأكد من الدور |
+| الملكية | ما حدا بيوصل لحمولة أو رحلة أو طلب مش إله (`403`) |
+| المدخلات | `ValidationPipe` مع `whitelist` و`forbidNonWhitelisted`: أي حقل زيادة بينرفض، وكل الأنواع والأطوال والـ IDs بتتحقق. هاد كمان بيمنع حقن استعلامات MongoDB |
+| الخصوصية | رقم التلفون ما بيبين إلا بعد قبول الطلب. كود التسليم لصاحب الحمولة بس، والسواق ما بيشوفه أبداً |
+| كود التسليم | 6 أرقام عشوائية. 5 محاولات غلط كل 15 دقيقة وبعدها `429`، ومقارنة بوقت ثابت |
+| حد الطلبات | 100 طلب بالدقيقة لكل IP. تسجيل الدخول والتسجيل 5 بالدقيقة، والـ refresh 20 |
+| Helmet | هيدرات أمان على كل رد (ضد clickjacking و MIME sniffing وغيرها) |
+| CORS | المتصفح بيسمح بس لموقع الفرونت (`CORS_ORIGINS`) |
+| الأخطاء | شكل موحّد مع رمز لكل خطأ، وأخطاء السيرفر الداخلية ما بتكشف تفاصيل |
+| الأسرار | كلها بمتغيّرات البيئة. `.env` ما بينرفع على GitHub |
+| الـ seed | بيرفض يشتغل إذا `NODE_ENV=production`، لحتى ما ينمسح شي بالغلط |
+| الشبكة | Atlas بيقبل بس عناوين IP المسموحة |
 
-# test coverage
-$ npm run test:cov
+**بلغة NestJS:**
+- **Middleware:** Helmet و CORS.
+- **Guards:** حد الطلبات (على كل التطبيق)، JWT، الأدوار.
+- **Pipes:** `ValidationPipe`.
+- **Filters:** `HttpExceptionFilter`.
+- **Decorators:** `@Roles` و`@Throttle`.
+
+---
+
+## 8. التزامن (race conditions)
+
+> **السؤال:** شو بيصير إذا شخصين كبسوا بنفس اللحظة؟
+
+**الفكرة:** كل عملية حجز بتصير **جوّا transaction**، وبتكتب على مستند الرحلة نفسه كـ"قفل". إذا عمليتين صاروا سوا، MongoDB بيكتشف التعارض وبيرفض وحدة. بتنعاد تلقائياً، بتقرأ الحجز الجديد، وبتاخد القرار الصح.
+
+| الحالة | الحماية | النتيجة |
+| --- | --- | --- |
+| السواق بيقبل طلبين بنفس اللحظة على شاحنة شبه ممتلئة | transaction + قفل على الرحلة + إعادة حساب السعة جوّا الـ transaction | واحد بينقبل، والتاني `CAPACITY_EXCEEDED`. الشاحنة ما بتنحجز أكتر من سعتها |
+| صاحب الحمولة كبس "اطلب" مرتين | نفس القفل + تحديث الحمولة بشرط `activeRequestId = null` | بينعمل طلب واحد، والتاني `LOAD_HAS_ACTIVE_REQUEST` |
+| "قبول" مرتين، أو "قبول" و"رفض" سوا | التحديث مشروط بالحالة الحالية (`pending`) | واحد بينجح، والتاني `409` |
+| إلغاء رحلة بنفس لحظة قبول طلب عليها | الإلغاء جوّا transaction بيتأكد ما في طلبات مقبولة | ما في رحلة ملغاة عليها طلب مقبول |
+| السواق بيدخل الكود مرتين | تحديث مشروط بالحالة (`accepted`) + عدّاد المحاولات جوّا الـ transaction | تسليم واحد بس |
+| تقييم مرتين | فهرس فريد بالداتابيز | تقييم واحد، والتاني `ALREADY_RATED`. المعدّل بينحسب من كل التقييمات، فما بينحرف |
+| تسجيل بنفس الإيميل | فهرس فريد | `EMAIL_TAKEN` |
+| تجديد التوكن مرتين | تحديث مشروط على الـ hash | واحد بينجح |
+
+**ملاحظة:** الـ transactions بتحتاج replica set. هاد موجود بـ Atlas، فلازم نضل عليه (مش MongoDB محلي عادي).
+
+---
+
+## 9. الحالات الخاصة (وشو بيرجع السيرفر)
+
+| الحالة | الرد |
+| --- | --- |
+| حقل ناقص أو غلط، أو حقل زيادة | `400` مع قائمة بالأخطاء |
+| ID مش صالح | `400 INVALID_ID` |
+| بدون توكن، أو منتهي، أو الحساب انحذف | `401` |
+| دور غلط (مثلاً سواق بيضيف حمولة) | `403` |
+| حمولة أو رحلة أو شاحنة أو طلب مش إلك | `403` (`LOAD_NOT_YOURS`، `TRUCK_NOT_YOURS`، `FORBIDDEN`) |
+| مش موجود | `404` (`LOAD_NOT_FOUND`، `TRIP_NOT_FOUND`…) |
+| المدينة مكررة بالرحلة، أو الأوقات مش متصاعدة، أو أول محطة بالماضي | `400` |
+| رحلة عودة ما بتبلش من آخر مدينة، أو قبل ما توصل الأصلية | `409 INVALID_RETURN_TRIP` |
+| الرحلة ما بتمر بالمدينتين بالترتيب، أو بتوصل قبل ما تجهز البضاعة | `409 TRIP_NOT_MATCHING` |
+| ما في مكان كافي | `409 CAPACITY_EXCEEDED`، مع الكيلوات الباقية بالرسالة |
+| طلب تاني على نفس الحمولة | `409 LOAD_HAS_ACTIVE_REQUEST` |
+| حمولة مش مفتوحة | `409 LOAD_NOT_OPEN` |
+| انتقال حالة مش مسموح | `409 INVALID_STATUS_TRANSITION` |
+| إلغاء رحلة عليها طلب مقبول | `409 TRIP_HAS_ACCEPTED_REQUESTS` |
+| كود تسليم غلط | `400 INVALID_DELIVERY_CODE` |
+| أكتر من 5 محاولات كود خلال 15 دقيقة | `429 TOO_MANY_ATTEMPTS` |
+| طلبات كتير (حد الطلبات) | `429` |
+| تقييم قبل التسليم، أو تقييم مرتين | `409 NOT_DELIVERED` أو `ALREADY_RATED` |
+| إحصائيات قبل أي تسليم | الأرقام بترجع `null` بدل أرقام مخترعة |
+
+---
+
+## 10. الإحصائيات (`GET /stats/corridor`)
+
+- **كلفة الكيلو عبر المنصة** = مجموع الأسعار المدفوعة ÷ مجموع الكيلوات المسلّمة.
+- **التوفير** = (الكلفة التقليدية − كلفة المنصة) ÷ الكلفة التقليدية. الكلفة التقليدية من المقابلات بالميدان، عبر المتغيّر `BASELINE_COST_PER_KG`.
+- **الإشغال** = متوسط (الوزن المحمّل ÷ السعة) على كل قطعة من كل رحلة بلّشت أو خلصت.
+- **رحلات العودة المحمّلة** = رحلات عودة فيها طلب مسلّم واحد على الأقل.
+
+> الـ seed بيحط بيانات تاريخية بتعطي تقريباً **128 ل.س/كغ بدل 250 (توفير ≈49%)**، وإشغال ≈52%. هي **أرقام توضيحية**، ولازم ننبدلها بالأرقام الحقيقية من المقابلات قبل العرض.
+
+---
+
+## 11. الاختبارات
+
+- **59 اختبار unit** و**10 اختبارات e2e**، كلها ناجحة. والـ lint والـ build وفحص الأنواع الكامل (`tsc`) نظاف.
+- **شو بيغطّوا:**
+  - حساب السعة بكل الحالات؛
+  - المطابقة؛
+  - إنشاء الطلب والقبول والرفض والإلغاء؛
+  - التسليم بالكود وحد المحاولات؛
+  - قواعد المحطات ورحلة العودة وتغيير الحالة؛
+  - التقييمات؛
+  - حسابات الإحصائيات؛
+  - تسجيل الدخول وتدوير التوكن.
+- **الـ e2e بيشغّل التطبيق كامل** وبيتأكد من: CORS، والهيدرات، وحد تسجيل الدخول، والصلاحيات، ورفض الحقول الزيادة.
+- **الـ e2e كشف مشكلة حقيقية:** التطبيق ما كان يشتغل بسبب modules ما بتستورد `AuthModule`. انحلّت بجعله global.
+
+```powershell
+npm test
 ```
 
-## API
-
-All application routes use the `/api` prefix. `GET /api/health` checks the
-MongoDB connection and returns a service health status.
-
-Authentication routes are available under `/api/auth`: `POST /register`,
-`POST /login`, `POST /refresh`, and `POST /logout`. Registration creates a
-regular user account and returns access and refresh tokens.
-
-User management is available under `/api/users` and requires an administrator
-access token. It supports `POST` and `GET /api/users`, `GET` and `PATCH
-/api/users/:id`, and `DELETE /api/users/:id`.
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+```powershell
+npm run test:e2e
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Observability
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
-
-```bash
-$ npx @nestjs/observe link
+```powershell
+npm run lint
 ```
 
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
+---
 
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
+## 12. التشغيل
 
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
+```powershell
+npm install
+```
 
-## Resources
+```powershell
+npm run start:dev
+```
 
-Check out a few resources that may come in handy when working with NestJS:
+**متغيّرات البيئة (`.env`):**
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+| المتغيّر | إلزامي | الوصف |
+| --- | --- | --- |
+| `MONGODB_URI` | ✓ | رابط Atlas. منيح كل شخص يستخدم اسم داتابيز خاص فيه |
+| `JWT_SECRET` | ✓ | 32 حرف على الأقل |
+| `DEFAULT_ADMIN_PASSWORD` | ✓ | كلمة سر الأدمن الأولي |
+| `DEMO_USER_PASSWORD` | للـ seed | كلمة سر حسابات الديمو (12+) |
+| `CORS_ORIGINS` | | روابط الفرونت مفصولة بفواصل |
+| `TRUST_PROXY` | | `true` لما السيرفر يكون ورا proxy (Render وأمثاله) |
+| `BASELINE_COST_PER_KG` | | الكلفة التقليدية للكيلو (افتراضياً 250) |
+| `NODE_ENV` | | `production` على سيرفر العرض |
+| `ALLOW_SEED` | | `true` بس إذا بدك تعبّي داتابيز production عن قصد |
+| `OBSERVE_APP_KEY` / `OBSERVE_APP_SECRET` | | المراقبة عبر NestJS Observe (`npx @nestjs/observe link`) |
 
-## Support
+**بيانات الديمو:**
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+```powershell
+npm run seed
+```
 
-## Stay in touch
+⚠️ **الـ seed بيمسح** كل الشاحنات والرحلات والحمولات والطلبات والتقييمات، وبعدين بيعبّي من جديد. الحسابات: `driver1@demo.test`، `driver2@demo.test`، `shipper1@demo.test`، `shipper2@demo.test`، وكلها بكلمة السر `DEMO_USER_PASSWORD`.
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+---
 
-## License
+## 13. حدود معروفة (وشو بنعمل بعدين)
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+| الحد | ليش هيك بالـ MVP | الخطوة الجاية |
+| --- | --- | --- |
+| ممر واحد | كفاية لنثبت الفكرة ونقيسها | ممرات متعددة وشبكة مدن |
+| ما في دفع إلكتروني | الدفع بيصير مباشرة بين الطرفين، والتواصل عبر واتساب | محفظة أو دفع مضمون (escrow) |
+| ما في تتبّع GPS | المحطات فيها أوقات متوقعة | تتبّع مباشر وإشعارات |
+| حد الطلبات بذاكرة السيرفر | سيرفر واحد بالـ MVP | Redis إذا صار في أكتر من سيرفر |
+| كود التسليم محفوظ كنص (مخفي) | بسيط ومحدود المحاولات | تخزينه كـ hash |
+| ما في صفحات (pagination) | الكميات صغيرة بالـ MVP | pagination لما تكبر البيانات |
+| ما جرّبنا ضغط عالي حقيقي | المنطق مختبر، والتزامن محمي بالـ transactions | اختبار حمل |
+
+---
+
+## 14. أسئلة متوقعة من اللجنة
+
+**ليش MongoDB وما استخدمتوا SQL؟**
+الرحلة ومحطاتها وحدة متكاملة بتنقرأ سوا، والمستند الواحد بيمثّلها طبيعياً. وAtlas بيعطينا transactions للحالات الحساسة متل الحجز، فما خسرنا ميزة SQL الأهم هون.
+
+**شو بيصير إذا سواقين أو مزارعين كبسوا بنفس اللحظة؟**
+كل حجز جوّا transaction مع قفل على الرحلة، والسعة بتنحسب من جديد جوّا العملية. الشاحنة ما بتنحجز أكتر من سعتها، وما بينعمل طلب مكرر. (القسم 8)
+
+**كيف بتحموا رقم المزارع والسواق؟**
+الرقم ما بيبين للطرف التاني إلا بعد ما السواق يقبل الطلب.
+
+**شو بيمنع السواق يقول "سلّمت" وهو ما سلّم؟**
+كود التسليم بيروح لصاحب الحمولة بس، وهو بيعطيه للمستلم. السواق ما بيقدر يسكّر الطلب بدون الكود الصحيح، والتخمين محدود بـ 5 محاولات كل 15 دقيقة.
+
+**كيف حسبتوا التوفير؟**
+مجموع الأسعار المدفوعة ÷ الكيلوات المسلّمة، مقارنة بالكلفة التقليدية من المقابلات. (القسم 10)
+
+**ليش الطلب المعلّق ما بيحجز مكان؟**
+لأنه السواق ممكن يرفضه. لو حجز، الشاحنة رح تبيّن ممتلئة بطلبات ممكن ما تصير، ونخسر مطابقات حقيقية. المكان بينحجز لحظة القبول، مع إعادة التحقق.
+
+**شو بيصير إذا الإنترنت ضعيف وانبعت نفس الطلب مرتين؟**
+التحديثات كلها مشروطة بالحالة، والقيود بالداتابيز بتمنع التكرار. الطلب التاني بياخد خطأ واضح بدل ما يخرب البيانات.
+
+**كيف بتحموا السيرفر من الهجمات؟**
+حد للطلبات (وأقسى على تسجيل الدخول)، Helmet، CORS لموقعنا بس، تحقق صارم من كل المدخلات، ورسائل أخطاء ما بتكشف تفاصيل داخلية. (القسم 7)
+
+**كيف تأكدتوا إنه الكود شغّال؟**
+69 اختبار آلي، منها e2e بيشغّل التطبيق كامل. والـ e2e كشف فعلاً مشكلة حقيقية وصلّحناها قبل ما توصل للعرض.

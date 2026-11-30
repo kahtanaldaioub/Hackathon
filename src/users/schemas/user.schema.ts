@@ -39,6 +39,10 @@ export class User {
   })
   phone?: string;
 
+  /** Disabled accounts get 403 ACCOUNT_DISABLED everywhere (contract 1.1). */
+  @Prop({ type: Boolean, default: true })
+  isActive!: boolean;
+
   @Prop({ type: Number, default: null, min: 1, max: 5 })
   ratingAvg!: number | null;
 
