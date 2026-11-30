@@ -17,6 +17,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { UserRole } from '../users/schemas/user.schema.js';
+import { Idempotent } from '../common/idempotency/idempotency.decorator.js';
 import {
   CreateRequestDto,
   ListIncomingRequestsQueryDto,
@@ -35,6 +36,7 @@ export class RequestsController {
 
   @Post()
   @Roles(UserRole.SHIPPER)
+  @Idempotent()
   create(
     @CurrentUser('sub') userId: string,
     @Body() createRequestDto: CreateRequestDto,

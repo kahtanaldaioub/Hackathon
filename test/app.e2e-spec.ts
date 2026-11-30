@@ -87,6 +87,7 @@ describe('AppController (e2e)', () => {
       .overrideProvider(getModelToken(City.name))
       .useValue(cityModel);
     const loadModel = {
+      create: vi.fn(),
       findById: vi.fn(),
       updateOne: vi.fn(),
       find: vi.fn().mockImplementation(() => ({
@@ -94,16 +95,25 @@ describe('AppController (e2e)', () => {
         exec: vi.fn().mockResolvedValue([]),
       })),
     };
+    const idempotencyModel = {
+      create: vi.fn(),
+      findOne: vi.fn(),
+      findById: vi.fn(),
+      findOneAndUpdate: vi.fn(),
+      deleteOne: vi.fn(),
+    };
     for (const name of [
       Truck.name,
       Trip.name,
       TransportRequest.name,
       Rating.name,
       AuditLog.name,
-      IdempotencyKey.name,
     ]) {
       moduleBuilder.overrideProvider(getModelToken(name)).useValue({});
     }
+    moduleBuilder
+      .overrideProvider(getModelToken(IdempotencyKey.name))
+      .useValue(idempotencyModel);
     moduleBuilder
       .overrideProvider(getModelToken(Load.name))
       .useValue(loadModel);
@@ -572,6 +582,279 @@ describe('AppController (e2e)', () => {
         .send(body)
         .expect(400);
     }
+  });
+
+  // --- Idempotency-Key (contract 1, 5.5) ---------------------------------
+
+  const idemQuery = (value: unknown) => ({
+    lean: vi.fn().mockReturnThis(),
+    exec: vi.fn().mockResolvedValue(value),
+  });
+
+  function stubIdempotencyStore() {
+    const model = app.get<{
+      create: ReturnType<typeof vi.fn>;
+      findOne: ReturnType<typeof vi.fn>;
+      findById: ReturnType<typeof vi.fn>;
+      findOneAndUpdate: ReturnType<typeof vi.fn>;
+      deleteOne: ReturnType<typeof vi.fn>;
+    }>(getModelToken(IdempotencyKey.name));
+    const records = new Map<string, Record<string, any>>();
+    const keyOf = (userId: unknown, key: string) => `${String(userId)}:${key}`;
+    const byId = (id: unknown) =>
+      [...records.values()].find((r) => r._id.equals(id)) ?? null;
+
+    model.create.mockImplementation((doc: Record<string, any>) => {
+      const k = keyOf(doc.userId, doc.key);
+      if (records.has(k)) {
+        const error = new Error('E11000 duplicate key') as Error & {
+          code: number;
+        };
+        error.code = 11000;
+        return Promise.reject(error);
+      }
+      const record = { ...doc, _id: new Types.ObjectId() };
+      records.set(k, record);
+      return Promise.resolve({ _id: record._id });
+    });
+    model.findOne.mockImplementation((filter: Record<string, any>) =>
+      idemQuery(records.get(keyOf(filter.userId, filter.key)) ?? null),
+    );
+    model.findById.mockImplementation((id: unknown) => idemQuery(byId(id)));
+    model.findOneAndUpdate.mockImplementation(
+      (filter: Record<string, any>, update: { $set: object }) => {
+        const record = byId(filter._id);
+        if (record && record.state === 'in_progress') {
+          Object.assign(record, update.$set);
+        }
+        return idemQuery({});
+      },
+    );
+    model.deleteOne.mockImplementation((filter: Record<string, any>) => {
+      const record = byId(filter._id);
+      if (record && record.state === 'in_progress') {
+        records.delete(keyOf(record.userId, record.key));
+        return idemQuery({ deletedCount: 1 });
+      }
+      return idemQuery({ deletedCount: 0 });
+    });
+    return records;
+  }
+
+  /** Wires every mock POST /loads needs to succeed once. */
+  function stubSuccessfulLoadCreate() {
+    const loadModel = app.get<{
+      create: ReturnType<typeof vi.fn>;
+    }>(getModelToken(Load.name));
+    const cityModel = app.get<{
+      find: ReturnType<typeof vi.fn>;
+    }>(getModelToken(City.name));
+    const userModel = app.get<{
+      find: ReturnType<typeof vi.fn>;
+    }>(getModelToken(User.name));
+
+    const pickupCityId = new Types.ObjectId();
+    const dropoffCityId = new Types.ObjectId();
+    const ownerId = new Types.ObjectId();
+    const loadId = new Types.ObjectId();
+    const doc = {
+      _id: loadId,
+      ownerId,
+      pickupCityId,
+      dropoffCityId,
+      status: 'open',
+      activeRequestId: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      toJSON() {
+        return {
+          id: loadId.toString(),
+          status: 'open',
+          productType: 'tomatoes',
+          weightKg: 100,
+          pickupCityId: pickupCityId.toString(),
+          dropoffCityId: dropoffCityId.toString(),
+          readyTime: new Date().toISOString(),
+          notes: null,
+          activeRequestId: null,
+        };
+      },
+    };
+    loadModel.create.mockResolvedValue(doc);
+    cityModel.find.mockImplementation(() => ({
+      exec: vi.fn().mockResolvedValue([
+        { _id: pickupCityId, name: 'Latakia' },
+        { _id: dropoffCityId, name: 'Homs' },
+      ]),
+    }));
+    userModel.find.mockImplementation(() => ({
+      select: vi.fn().mockReturnValue({
+        exec: vi.fn().mockResolvedValue([
+          {
+            _id: ownerId,
+            name: 'Shipper',
+            ratingAvg: null,
+            ratingCount: 0,
+          },
+        ]),
+      }),
+    }));
+    return {
+      doc,
+      body: {
+        productType: 'tomatoes',
+        weightKg: 100,
+        pickupCityId: pickupCityId.toString(),
+        dropoffCityId: dropoffCityId.toString(),
+        readyTime: '2026-12-01T07:00:00.000Z',
+      },
+      ownerId,
+    };
+  }
+
+  it('rejects an out-of-range Idempotency-Key with 400', async () => {
+    stubIdempotencyStore();
+    const token = await createAccessToken(UserRole.SHIPPER);
+
+    await request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'short')
+      .send({ productType: 'tomatoes' })
+      .expect(400);
+  });
+
+  it('replays the stored response for the same key and body', async () => {
+    stubIdempotencyStore();
+    const { body, ownerId } = stubSuccessfulLoadCreate();
+    const token = await createAccessToken(
+      UserRole.SHIPPER,
+      ownerId.toString(),
+    );
+    const loadModel = app.get<{ create: ReturnType<typeof vi.fn> }>(
+      getModelToken(Load.name),
+    );
+
+    const first = await request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'load-key-0001')
+      .send(body)
+      .expect(201);
+    const second = await request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'load-key-0001')
+      .send(body)
+      .expect(201);
+
+    expect(loadModel.create).toHaveBeenCalledTimes(1);
+    expect(second.body).toEqual(first.body);
+  });
+
+  it('returns 409 IDEMPOTENCY_KEY_REUSED for the same key with a different body', async () => {
+    stubIdempotencyStore();
+    const { body, ownerId } = stubSuccessfulLoadCreate();
+    const token = await createAccessToken(
+      UserRole.SHIPPER,
+      ownerId.toString(),
+    );
+
+    await request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'load-key-0002')
+      .send(body)
+      .expect(201);
+
+    const response = await request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'load-key-0002')
+      .send({ ...body, weightKg: 200 })
+      .expect(409);
+
+    expect(response.body.code).toBe('IDEMPOTENCY_KEY_REUSED');
+  });
+
+  it('creates exactly one load when duplicate requests race', async () => {
+    stubIdempotencyStore();
+    const { doc, body, ownerId } = stubSuccessfulLoadCreate();
+    const token = await createAccessToken(
+      UserRole.SHIPPER,
+      ownerId.toString(),
+    );
+    const loadModel = app.get<{ create: ReturnType<typeof vi.fn> }>(
+      getModelToken(Load.name),
+    );
+    // Hold the first handler open so the retry arrives while the key is
+    // still 'in_progress' — the same situation a 408 retry produces.
+    let releaseCreate!: (value: unknown) => void;
+    const gate = new Promise<unknown>((resolve) => {
+      releaseCreate = resolve;
+    });
+    loadModel.create.mockReturnValue(gate);
+
+    // supertest Tests are lazy: .then() is what actually sends them.
+    const firstPromise = request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'load-key-0003')
+      .send(body)
+      .then((r) => r);
+    await vi.waitFor(() => expect(loadModel.create).toHaveBeenCalled());
+
+    const secondPromise = request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'load-key-0003')
+      .send(body)
+      .then((r) => r);
+
+    releaseCreate(doc);
+    const responses = await Promise.all([firstPromise, secondPromise]);
+    expect(responses[0]!.status).toBe(201);
+    expect(responses[1]!.status).toBe(201);
+    expect(responses[1]!.body).toEqual(responses[0]!.body);
+    expect(loadModel.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the key when the handler fails so a retry can run', async () => {
+    const records = stubIdempotencyStore();
+    const { body, ownerId } = stubSuccessfulLoadCreate();
+    const token = await createAccessToken(
+      UserRole.SHIPPER,
+      ownerId.toString(),
+    );
+    const loadModel = app.get<{ create: ReturnType<typeof vi.fn> }>(
+      getModelToken(Load.name),
+    );
+    loadModel.create.mockRejectedValueOnce(new Error('mongo exploded'));
+    const idemModel = app.get<{
+      deleteOne: ReturnType<typeof vi.fn>;
+    }>(getModelToken(IdempotencyKey.name));
+
+    await request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'load-key-0004')
+      .send(body)
+      .expect(500);
+
+    expect(idemModel.deleteOne).toHaveBeenCalledWith({
+      _id: expect.any(Types.ObjectId),
+      state: 'in_progress',
+    });
+    expect(records.size).toBe(0);
+
+    // A retry with the same key runs the handler again instead of replaying.
+    const retry = await request(app.getHttpServer())
+      .post('/api/loads')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'load-key-0004')
+      .send(body)
+      .expect(201);
+    expect(retry.body.id).toBeTruthy();
   });
 
   afterEach(async () => {

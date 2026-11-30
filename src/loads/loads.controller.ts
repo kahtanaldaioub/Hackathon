@@ -16,6 +16,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { UserRole } from '../users/schemas/user.schema.js';
+import { Idempotent } from '../common/idempotency/idempotency.decorator.js';
 import { CreateLoadDto } from './dto/create-load.dto.js';
 import { ListLoadsQueryDto } from './dto/list-loads-query.dto.js';
 import { LoadsService } from './loads.service.js';
@@ -29,6 +30,7 @@ export class LoadsController {
   constructor(private readonly loadsService: LoadsService) {}
 
   @Post()
+  @Idempotent()
   create(
     @CurrentUser('sub') userId: string,
     @Body() createLoadDto: CreateLoadDto,
