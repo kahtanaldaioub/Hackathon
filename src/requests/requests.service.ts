@@ -189,6 +189,31 @@ export class RequestsService {
     return this.serializeMany(requests, UserRole.DRIVER, driverId);
   }
 
+  /** Admin view of one request (contract 3.4): both phones, code always null. */
+  async adminFindOne(id: string): Promise<RequestResponse> {
+    const request = await this.requests.findById(toObjectId(id)).exec();
+    if (!request) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.REQUEST_NOT_FOUND,
+        'Request not found',
+      );
+    }
+    const trip = await this.findTripOrFail(request.tripId);
+    return this.serializeRequest(request, trip, UserRole.ADMIN, null);
+  }
+
+  /**
+   * Serializes already-fetched request documents with admin visibility so the
+   * admin module can paginate/filters at the model level and reuse the exact
+   * same privacy rules as everyone else.
+   */
+  async adminSerialize(
+    requests: TransportRequestDocument[],
+  ): Promise<RequestResponse[]> {
+    return this.serializeMany(requests, UserRole.ADMIN);
+  }
+
   update(
     driverId: string,
     id: string,
@@ -879,8 +904,8 @@ export class RequestsService {
 
   private async serializeMany(
     requests: TransportRequestDocument[],
-    actorRole: UserRole.DRIVER | UserRole.SHIPPER,
-    viewerId: string,
+    actorRole: UserRole,
+    viewerId?: string,
   ): Promise<RequestResponse[]> {
     if (requests.length === 0) {
       return [];
@@ -1030,7 +1055,7 @@ export class RequestsService {
   private async serializeRequest(
     request: TransportRequestDocument,
     trip: TripDocument,
-    actorRole: UserRole.DRIVER | UserRole.SHIPPER,
+    actorRole: UserRole,
     session: ClientSession | null,
     viewerId?: string,
   ): Promise<RequestResponse> {
@@ -1080,7 +1105,11 @@ export class RequestsService {
     const cityNames = new Map(
       cities.map((city) => [city._id.toString(), city.name]),
     );
+    // Contract 3.4: phones unlock on accepted/delivered for the two parties;
+    // admin sees both phones in every state but never the delivery code.
+    const isAdmin = actorRole === UserRole.ADMIN;
     const showPhone =
+      isAdmin ||
       request.status === RequestStatus.ACCEPTED ||
       request.status === RequestStatus.DELIVERED;
 
@@ -1099,7 +1128,7 @@ export class RequestsService {
         id: driver._id.toString(),
         name: driver.name,
         phone:
-          actorRole === UserRole.SHIPPER && showPhone
+          isAdmin || (actorRole === UserRole.SHIPPER && showPhone)
             ? (driver.phone ?? null)
             : null,
         ratingAvg: driver.ratingAvg,
@@ -1109,7 +1138,7 @@ export class RequestsService {
         id: shipper._id.toString(),
         name: shipper.name,
         phone:
-          actorRole === UserRole.DRIVER && showPhone
+          isAdmin || (actorRole === UserRole.DRIVER && showPhone)
             ? (shipper.phone ?? null)
             : null,
         ratingAvg: shipper.ratingAvg,

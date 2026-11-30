@@ -165,6 +165,7 @@ function setup(
   };
   const tripModel = {
     findById: vi.fn().mockReturnValue(query(trip)),
+    find: vi.fn().mockReturnValue(query([trip])),
     collection: {
       updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
     },
@@ -554,6 +555,32 @@ describe('RequestsService actions', () => {
       expect(state.loadModel.updateOne).not.toHaveBeenCalled();
       await module.close();
     }
+  });
+
+  it('shows admin viewers both phones but never the delivery code', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      deliveryCode: '048213',
+    });
+    const { service, module } = await state.createService();
+
+    const [view] = await service.adminSerialize([state.request]);
+
+    expect(view!.driver.phone).toBe('+963900000001');
+    expect(view!.shipper.phone).toBe('+963900000002');
+    expect(view!.deliveryCode).toBeNull();
+    await module.close();
+  });
+
+  it('shows admin viewers phones even on pending requests', async () => {
+    const state = setup({ requestStatus: RequestStatus.PENDING });
+    const { service, module } = await state.createService();
+
+    const [view] = await service.adminSerialize([state.request]);
+
+    expect(view!.driver.phone).toBe('+963900000001');
+    expect(view!.shipper.phone).toBe('+963900000002');
+    await module.close();
   });
 
   it('delivers an accepted request with the correct code and keeps the code hidden from the driver', async () => {

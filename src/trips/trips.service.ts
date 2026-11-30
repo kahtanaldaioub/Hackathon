@@ -47,7 +47,7 @@ export interface TripResponse {
   driver: {
     id: string;
     name: string | null;
-    phone: null;
+    phone: string | null;
     ratingAvg: number | null;
     ratingCount: number;
   };
@@ -412,8 +412,15 @@ export class TripsService {
     return trip;
   }
 
-  /** Builds the contract's Trip shape for many trips with one query per collection. */
-  async serializeTrips(trips: TripDocument[]): Promise<TripResponse[]> {
+  /**
+   * Builds the contract's Trip shape for many trips with one query per
+   * collection. `includeDriverPhone` is the admin variant (contract 5.11):
+   * the driver's phone is filled instead of always null.
+   */
+  async serializeTrips(
+    trips: TripDocument[],
+    options: { includeDriverPhone?: boolean } = {},
+  ): Promise<TripResponse[]> {
     if (trips.length === 0) {
       return [];
     }
@@ -431,7 +438,7 @@ export class TripsService {
         .exec(),
       this.users
         .find({ _id: { $in: trips.map((trip) => trip.driverId) } })
-        .select('name ratingAvg ratingCount')
+        .select(options.includeDriverPhone ? 'name phone ratingAvg ratingCount' : 'name ratingAvg ratingCount')
         .exec(),
     ]);
 
@@ -477,7 +484,9 @@ export class TripsService {
         driver: {
           id: trip.driverId.toString(),
           name: driver?.name ?? null,
-          phone: null,
+          phone: options.includeDriverPhone
+            ? (driver?.phone ?? null)
+            : null,
           ratingAvg: driver?.ratingAvg ?? null,
           ratingCount: driver?.ratingCount ?? 0,
         },

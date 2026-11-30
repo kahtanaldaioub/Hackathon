@@ -288,7 +288,8 @@ export class LoadsService {
     return load;
   }
 
-  private async serializeLoads(loads: LoadDocument[]): Promise<LoadResponse[]> {
+  /** Shared by the shipper endpoints and the admin module (contract 5.11). */
+  async serializeLoads(loads: LoadDocument[]): Promise<LoadResponse[]> {
     if (loads.length === 0) {
       return [];
     }

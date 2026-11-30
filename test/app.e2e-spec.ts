@@ -496,6 +496,42 @@ describe('AppController (e2e)', () => {
     expect(response.body.code).toBe('INVALID_STATUS_TRANSITION');
   });
 
+  it('requires an access token for every admin endpoint', async () => {
+    for (const path of [
+      '/api/admin/overview',
+      '/api/admin/users',
+      '/api/admin/users/000000000000000000000000',
+      '/api/admin/trips',
+      '/api/admin/trips/000000000000000000000000',
+      '/api/admin/loads',
+      '/api/admin/loads/000000000000000000000000',
+      '/api/admin/requests',
+      '/api/admin/requests/000000000000000000000000',
+      '/api/admin/ratings',
+    ]) {
+      await request(app.getHttpServer()).get(path).expect(401);
+    }
+  });
+
+  it('rejects shippers and drivers from every admin endpoint', async () => {
+    for (const role of [UserRole.SHIPPER, UserRole.DRIVER]) {
+      const accessToken = await createAccessToken(role);
+      for (const path of [
+        '/api/admin/overview',
+        '/api/admin/users',
+        '/api/admin/trips',
+        '/api/admin/loads',
+        '/api/admin/requests',
+        '/api/admin/ratings',
+      ]) {
+        await request(app.getHttpServer())
+          .get(path)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(403);
+      }
+    }
+  });
+
   afterEach(async () => {
     await app.close();
     vi.unstubAllEnvs();

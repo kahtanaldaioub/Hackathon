@@ -25,6 +25,7 @@ import { StatsModule } from './stats/stats.module.js';
 // Qahtan (shipper side)
 import { LoadsModule } from './loads/loads.module.js';
 import { RequestsModule } from './requests/requests.module.js';
+import { AdminModule } from './admin/admin.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -65,6 +66,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     StatsModule,
     LoadsModule,
     RequestsModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [AppService],
