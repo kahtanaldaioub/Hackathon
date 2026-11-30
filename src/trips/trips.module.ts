@@ -8,5 +8,7 @@ import { TripsService } from './trips.service.js';
   imports: [AuthModule],
   controllers: [TripsController],
   providers: [TripsService],
+  // AdminModule reuses closeTrip for PATCH /admin/trips/:id/status.
+  exports: [TripsService],
 })
 export class TripsModule {}

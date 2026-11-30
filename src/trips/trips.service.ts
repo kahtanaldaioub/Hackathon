@@ -212,18 +212,17 @@ export class TripsService {
       throw invalidTransition(trip.status, next);
     }
 
-    let updated: TripDocument | null;
-    if (next === TripStatus.CANCELLED) {
-      updated = await this.cancel(trip);
-    } else {
-      updated = await this.trips
-        .findOneAndUpdate(
-          { _id: trip._id, status: trip.status },
-          { $set: { status: next } },
-          { new: true },
-        )
-        .exec();
+    if (next === TripStatus.CANCELLED || next === TripStatus.COMPLETED) {
+      return this.closeTrip(id, next, { actor: 'driver', driverId });
     }
+
+    const updated = await this.trips
+      .findOneAndUpdate(
+        { _id: trip._id, status: trip.status },
+        { $set: { status: next } },
+        { new: true },
+      )
+      .exec();
     if (!updated) {
       // Someone else changed the status between our read and our write.
       throw invalidTransition(trip.status, next);
@@ -232,44 +231,124 @@ export class TripsService {
   }
 
   /**
-   * Cancelling rejects every pending request and puts its load back to open.
-   * Not allowed while a request is accepted: that shipper is counting on it.
+   * Closes a trip as `completed` or `cancelled` in one transaction under the
+   * trip lock (contract 5.4 and 5.11): pending requests are rejected and their
+   * loads reopened; accepted requests are either cancelled (admin cancel, or
+   * admin complete with `forceCancelUndelivered`) or block the close. The
+   * driver endpoint calls this with `actor: 'driver'`; the admin module calls
+   * it with `actor: 'admin'` and its own allowed-from statuses.
    */
-  private async cancel(trip: TripDocument): Promise<TripDocument | null> {
+  async closeTrip(
+    tripId: string,
+    target: TripStatus.COMPLETED | TripStatus.CANCELLED,
+    options: {
+      actor: 'driver' | 'admin';
+      driverId?: string;
+      forceCancelUndelivered?: boolean;
+    },
+  ): Promise<TripResponse> {
+    const trip = await this.findTrip(tripId);
+    if (options.actor === 'driver') {
+      if (
+        !options.driverId ||
+        trip.driverId.toString() !== options.driverId
+      ) {
+        throw businessError(
+          HttpStatus.FORBIDDEN,
+          ErrorCode.FORBIDDEN,
+          'This trip belongs to another driver',
+        );
+      }
+      // Driver moves stay exactly as PATCH /trips/:id/status allows them.
+      const allowedFrom =
+        target === TripStatus.COMPLETED
+          ? [TripStatus.IN_PROGRESS]
+          : [TripStatus.SCHEDULED];
+      if (!allowedFrom.includes(trip.status)) {
+        throw invalidTransition(trip.status, target);
+      }
+    } else if (
+      trip.status !== TripStatus.SCHEDULED &&
+      trip.status !== TripStatus.IN_PROGRESS
+    ) {
+      throw invalidTransition(trip.status, target);
+    }
+
     const session = await this.trips.db.startSession();
+    let updated: TripDocument | null = null;
     try {
-      let updated: TripDocument | null = null;
       await session.withTransaction(async () => {
-        updated = await this.cancelInTransaction(session, trip);
+        updated = await this.closeTripInTransaction(
+          session,
+          trip,
+          target,
+          options,
+        );
       });
-      return updated;
     } finally {
       await session.endSession();
     }
+    if (!updated) {
+      throw invalidTransition(trip.status, target);
+    }
+    return (await this.serializeTrips([updated]))[0]!;
   }
 
-  private async cancelInTransaction(
+  private async closeTripInTransaction(
     session: ClientSession,
     trip: TripDocument,
+    target: TripStatus.COMPLETED | TripStatus.CANCELLED,
+    options: {
+      actor: 'driver' | 'admin';
+      forceCancelUndelivered?: boolean;
+    },
   ): Promise<TripDocument | null> {
-    const accepted = await this.requests
-      .countDocuments({ tripId: trip._id, status: RequestStatus.ACCEPTED })
-      .session(session)
-      .exec();
-    if (accepted > 0) {
+    // Same __v lock as accept/deliver, so a close can't race a request write.
+    const lock = await this.trips.collection.updateOne(
+      { _id: trip._id },
+      { $inc: { __v: 1 } },
+      { session },
+    );
+    if (lock.matchedCount !== 1) {
       throw businessError(
-        HttpStatus.CONFLICT,
-        ErrorCode.TRIP_HAS_ACCEPTED_REQUESTS,
-        'Cannot cancel a trip with accepted requests',
+        HttpStatus.NOT_FOUND,
+        ErrorCode.TRIP_NOT_FOUND,
+        'Trip not found',
       );
     }
 
-    const pending = await this.requests
-      .find({ tripId: trip._id, status: RequestStatus.PENDING })
-      .select('_id')
+    const open = await this.requests
+      .find({
+        tripId: trip._id,
+        status: { $in: [RequestStatus.PENDING, RequestStatus.ACCEPTED] },
+      })
+      .select('_id status')
       .session(session)
       .exec();
-    const pendingIds = pending.map((request) => request._id);
+    const pendingIds = open
+      .filter((request) => request.status === RequestStatus.PENDING)
+      .map((request) => request._id);
+    const acceptedIds = open
+      .filter((request) => request.status === RequestStatus.ACCEPTED)
+      .map((request) => request._id);
+
+    // Admins may always cancel accepted requests; completing only with force.
+    const cancelAccepted =
+      options.actor === 'admin' &&
+      (target === TripStatus.CANCELLED ||
+        options.forceCancelUndelivered === true);
+    if (acceptedIds.length > 0 && !cancelAccepted) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        options.actor === 'driver' && target === TripStatus.CANCELLED
+          ? ErrorCode.TRIP_HAS_ACCEPTED_REQUESTS
+          : ErrorCode.TRIP_HAS_UNDELIVERED_REQUESTS,
+        options.actor === 'driver' && target === TripStatus.CANCELLED
+          ? 'Cannot cancel a trip with accepted requests'
+          : 'Cannot complete a trip with undelivered requests',
+      );
+    }
+
     if (pendingIds.length > 0) {
       await this.requests
         .updateMany(
@@ -286,11 +365,36 @@ export class TripsService {
         )
         .exec();
     }
+    if (acceptedIds.length > 0) {
+      await this.requests
+        .updateMany(
+          { _id: { $in: acceptedIds }, status: RequestStatus.ACCEPTED },
+          {
+            $set: {
+              status: RequestStatus.CANCELLED,
+              cancelledBy: 'admin',
+              cancelledAt: new Date(),
+              deliveryCode: null,
+              deliveryAttempts: 0,
+              deliveryAttemptsWindowStart: null,
+            },
+          },
+          { session },
+        )
+        .exec();
+      await this.loads
+        .updateMany(
+          { activeRequestId: { $in: acceptedIds } },
+          { $set: { status: LoadStatus.OPEN, activeRequestId: null } },
+          { session },
+        )
+        .exec();
+    }
 
     return this.trips
       .findOneAndUpdate(
         { _id: trip._id, status: trip.status },
-        { $set: { status: TripStatus.CANCELLED } },
+        { $set: { status: target } },
         { new: true, session },
       )
       .exec();
