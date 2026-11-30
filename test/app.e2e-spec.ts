@@ -15,6 +15,7 @@ import { City } from './../src/database/schemas/city.schema.js';
 import { IdempotencyKey } from './../src/database/schemas/idempotency-key.schema.js';
 import { Load } from './../src/database/schemas/load.schema.js';
 import { Rating } from './../src/database/schemas/rating.schema.js';
+import { hashPassword } from './../src/auth/password-hasher.js';
 import { TransportRequest } from './../src/database/schemas/request.schema.js';
 import { Trip } from './../src/database/schemas/trip.schema.js';
 import { Truck } from './../src/database/schemas/truck.schema.js';
@@ -35,10 +36,21 @@ describe('AppController (e2e)', () => {
       'test-only-secret-that-is-at-least-32-characters-long',
     );
 
+    // One query object serves every chain the services use:
+    // findOne().select().exec() (login), findById().exec() (me/refresh) and
+    // findById().select().lean().exec() (AccountStatusService in the guard).
+    const userQuery = (result: unknown) => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue(result),
+    });
     const userModel = {
-      findOne: vi.fn().mockReturnValue({
-        exec: vi.fn().mockResolvedValue({ role: 'admin' }),
-      }),
+      findOne: vi.fn().mockImplementation(() =>
+        userQuery({ role: 'admin', isActive: true }),
+      ),
+      findById: vi.fn().mockImplementation(() =>
+        userQuery({ role: 'admin', isActive: true }),
+      ),
     };
     const connection = {
       readyState: 1,
@@ -224,6 +236,120 @@ describe('AppController (e2e)', () => {
       path: '/api/users',
     });
     expect(response.body.timestamp).toEqual(expect.any(String));
+  });
+
+  it('rejects login for a disabled account with ACCOUNT_DISABLED', async () => {
+    const userModel = app.get<{
+      findOne: ReturnType<typeof vi.fn>;
+    }>(getModelToken(User.name));
+    const query = (result: unknown) => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue(result),
+    });
+    const passwordHash = await hashPassword('correct-password');
+    userModel.findOne.mockImplementation(() =>
+      query({
+        _id: new Types.ObjectId(),
+        email: 'disabled@example.com',
+        passwordHash,
+        role: UserRole.SHIPPER,
+        name: 'Disabled User',
+        phone: '+963900000000',
+        isActive: false,
+      }),
+    );
+
+    const response = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email: 'disabled@example.com', password: 'correct-password' })
+      .expect(403);
+
+    expect(response.body.code).toBe('ACCOUNT_DISABLED');
+  });
+
+  it('rejects refresh for a disabled account with ACCOUNT_DISABLED', async () => {
+    const userModel = app.get<{
+      findById: ReturnType<typeof vi.fn>;
+    }>(getModelToken(User.name));
+    userModel.findById.mockImplementation(() => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue({
+        _id: new Types.ObjectId(),
+        email: 'disabled@example.com',
+        role: UserRole.SHIPPER,
+        name: 'Disabled User',
+        isActive: false,
+      }),
+    }));
+    const refreshToken = await app.get(JwtService).signAsync(
+      {
+        sub: new Types.ObjectId().toString(),
+        sid: new Types.ObjectId().toString(),
+        tokenType: 'refresh',
+      },
+      {
+        expiresIn: 3600,
+        issuer: 'nest-setup',
+        audience: 'nest-setup-api',
+        algorithm: 'HS256',
+      },
+    );
+
+    const response = await request(app.getHttpServer())
+      .post('/api/auth/refresh')
+      .send({ refreshToken })
+      .expect(403);
+
+    expect(response.body.code).toBe('ACCOUNT_DISABLED');
+  });
+
+  it('rejects an authenticated call for a disabled account', async () => {
+    const userModel = app.get<{
+      findById: ReturnType<typeof vi.fn>;
+    }>(getModelToken(User.name));
+    userModel.findById.mockImplementation(() => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue({ isActive: false }),
+    }));
+    const accessToken = await createAccessToken(UserRole.SHIPPER);
+
+    const response = await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .expect(403);
+
+    expect(response.body.code).toBe('ACCOUNT_DISABLED');
+  });
+
+  it('treats a legacy user without isActive as active', async () => {
+    const userModel = app.get<{
+      findById: ReturnType<typeof vi.fn>;
+    }>(getModelToken(User.name));
+    const legacyUser = {
+      _id: new Types.ObjectId(),
+      email: 'legacy@example.com',
+      role: UserRole.SHIPPER,
+      name: 'Legacy User',
+      phone: '+963911111111',
+      // no isActive field at all
+    };
+    userModel.findById.mockImplementation(() => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue(legacyUser),
+    }));
+    const accessToken = await createAccessToken(UserRole.SHIPPER);
+
+    const response = await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .expect(200);
+
+    expect(response.body).toMatchObject({ email: 'legacy@example.com' });
+    expect(response.body).not.toHaveProperty('isActive');
   });
 
   afterEach(async () => {

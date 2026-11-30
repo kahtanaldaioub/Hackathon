@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
+import { AccountStatusService } from './account-status.service.js';
 
 describe('AuthController', () => {
   it('is defined', async () => {
@@ -22,6 +23,10 @@ describe('AuthController', () => {
         // JwtAuthGuard (on GET /auth/me) needs these to be constructed.
         { provide: JwtService, useValue: { verifyAsync: vi.fn() } },
         { provide: ConfigService, useValue: { getOrThrow: vi.fn() } },
+        {
+          provide: AccountStatusService,
+          useValue: { isActive: vi.fn().mockResolvedValue(true) },
+        },
       ],
     }).compile();
 

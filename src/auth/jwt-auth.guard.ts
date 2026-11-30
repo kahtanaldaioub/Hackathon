@@ -1,13 +1,16 @@
 import {
   CanActivate,
   ExecutionContext,
+  HttpStatus,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
+import { businessError, ErrorCode } from '../common/errors.js';
 import { AccessTokenPayload } from './auth.types.js';
+import { AccountStatusService } from './account-status.service.js';
 import { UserRole } from '../users/schemas/user.schema.js';
 
 interface AuthenticatedRequest extends Request {
@@ -19,6 +22,7 @@ export class JwtAuthGuard implements CanActivate {
   constructor(
     private readonly jwtService: JwtService,
     private readonly config: ConfigService,
+    private readonly accountStatus: AccountStatusService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -49,6 +53,14 @@ export class JwtAuthGuard implements CanActivate {
       !Object.values(UserRole).includes(payload.role)
     ) {
       throw new UnauthorizedException('Invalid access token');
+    }
+
+    if (!(await this.accountStatus.isActive(payload.sub))) {
+      throw businessError(
+        HttpStatus.FORBIDDEN,
+        ErrorCode.ACCOUNT_DISABLED,
+        'This account is disabled',
+      );
     }
 
     request.user = payload;
