@@ -74,6 +74,19 @@ export class AdminRequestsQueryDto extends PaginationQueryDto {
   locked?: 'true' | 'false';
 }
 
+/** GET /admin/audit-log (contract 5.11). */
+export class AdminAuditLogQueryDto extends PaginationQueryDto {
+  /** e.g. `request.cancel`, `user.disable` — see the audit-log docs. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  action?: string;
+
+  @IsOptional()
+  @IsMongoId()
+  adminId?: string;
+}
+
 /** GET /admin/ratings (contract 5.11). */
 export class AdminRatingsQueryDto extends PaginationQueryDto {
   @IsOptional()

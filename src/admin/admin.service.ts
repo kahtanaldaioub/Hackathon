@@ -1,8 +1,18 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import {
+  HttpStatus,
+  Injectable,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Types, type Model } from 'mongoose';
+import { Types, type ClientSession, type Model } from 'mongoose';
+import { AuditService } from '../common/audit.service.js';
 import { paginate, type PaginatedResult } from '../common/pagination.js';
 import { businessError, ErrorCode } from '../common/errors.js';
+import { AccountStatusService } from '../auth/account-status.service.js';
+import {
+  AuditLog,
+  type AuditLogDocument,
+} from '../database/schemas/audit-log.schema.js';
 import {
   LoadStatus,
   RequestStatus,
@@ -24,12 +34,17 @@ import { StatsService } from '../stats/stats.service.js';
 import type { TripResponse } from '../trips/trips.service.js';
 import { TripsService } from '../trips/trips.service.js';
 import type {
+  AdminAuditLogQueryDto,
   AdminLoadsQueryDto,
   AdminRatingsQueryDto,
   AdminRequestsQueryDto,
   AdminTripsQueryDto,
   AdminUsersQueryDto,
 } from './dto/admin-query.dto.js';
+import type {
+  AdminSetActiveDto,
+  AdminTripStatusDto,
+} from './dto/admin-body.dto.js';
 
 /** Contract 5.11 `AdminUser`. */
 export interface AdminUser {
@@ -83,7 +98,10 @@ export class AdminService {
     @InjectModel(TransportRequest.name)
     private readonly requests: Model<TransportRequest>,
     @InjectModel(Rating.name) private readonly ratings: Model<Rating>,
+    @InjectModel(AuditLog.name) private readonly auditLogs: Model<AuditLog>,
     @InjectModel(City.name) private readonly cities: Model<City>,
+    private readonly accountStatus: AccountStatusService,
+    private readonly audit: AuditService,
     private readonly tripsService: TripsService,
     private readonly loadsService: LoadsService,
     private readonly requestsService: RequestsService,
@@ -437,6 +455,326 @@ export class AdminService {
       score: rating.score,
       comment: rating.comment ?? null,
       createdAt: rating.get('createdAt') as Date,
+    }));
+    return paginate(items, total, query);
+  }
+
+  // ------------------------------------------------------------------
+  // Mutations (contract 5.11). Every one runs in a transaction together
+  // with its AuditLog entry, so an action never exists without its log.
+  // ------------------------------------------------------------------
+
+  /** Runs `work` in one transaction; the audit record joins the same session. */
+  private async transact<T>(
+    work: (session: ClientSession) => Promise<T>,
+  ): Promise<T> {
+    const session = await this.users.db.startSession();
+    try {
+      let result: T | undefined;
+      await session.withTransaction(async () => {
+        result = await work(session);
+      });
+      if (result === undefined) {
+        throw new InternalServerErrorException(
+          'Admin action completed without a result',
+        );
+      }
+      return result;
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  private auditEntry(
+    admin: { id: string; email: string },
+    action: string,
+    targetType: string,
+    targetId: Types.ObjectId | string,
+    reason: string,
+  ) {
+    return {
+      adminId: admin.id,
+      adminEmail: admin.email,
+      action,
+      targetType,
+      targetId,
+      reason,
+    };
+  }
+
+  /** PATCH /admin/users/:id/active. */
+  async setUserActive(
+    admin: { id: string; email: string },
+    id: string,
+    dto: AdminSetActiveDto,
+  ): Promise<AdminUser> {
+    const result = await this.transact(async (session) => {
+      const user = await this.users
+        .findById(toObjectId(id))
+        .session(session)
+        .exec();
+      if (!user) {
+        throw notFound(ErrorCode.USER_NOT_FOUND, 'User not found');
+      }
+      if (!dto.isActive) {
+        if (user._id.toString() === admin.id) {
+          throw businessError(
+            HttpStatus.CONFLICT,
+            ErrorCode.CANNOT_DISABLE_SELF,
+            'You cannot disable your own admin account',
+          );
+        }
+        if (user.role === UserRole.ADMIN && user.isActive !== false) {
+          const otherActiveAdmins = await this.users
+            .countDocuments({
+              role: UserRole.ADMIN,
+              isActive: { $ne: false },
+              _id: { $ne: user._id },
+            })
+            .session(session)
+            .exec();
+          if (otherActiveAdmins === 0) {
+            throw businessError(
+              HttpStatus.CONFLICT,
+              ErrorCode.LAST_ADMIN,
+              'Cannot disable the last active admin',
+            );
+          }
+        }
+      }
+      await this.users
+        .updateOne(
+          { _id: user._id, isActive: { $ne: dto.isActive } },
+          { $set: { isActive: dto.isActive } },
+          { session },
+        )
+        .exec();
+      await this.audit.record(
+        this.auditEntry(
+          admin,
+          dto.isActive ? 'user.enable' : 'user.disable',
+          'user',
+          user._id,
+          dto.reason,
+        ),
+        session,
+      );
+      const fresh = await this.users
+        .findById(user._id)
+        .session(session)
+        .exec();
+      return toAdminUser(fresh ?? user);
+    });
+    // After commit: the 30 s isActive cache must not keep a disabled user in.
+    this.accountStatus.invalidate(id);
+    return result;
+  }
+
+  /** PATCH /admin/trips/:id/status — reuses closeTrip, admin rules. */
+  async updateTripStatus(
+    admin: { id: string; email: string },
+    id: string,
+    dto: AdminTripStatusDto,
+  ): Promise<TripResponse> {
+    return this.transact(async (session) => {
+      const trip = await this.tripsService.closeTrip(
+        id,
+        dto.status,
+        {
+          actor: 'admin',
+          forceCancelUndelivered: dto.forceCancelUndelivered,
+        },
+        session,
+      );
+      await this.audit.record(
+        this.auditEntry(admin, 'trip.status', 'trip', id, dto.reason),
+        session,
+      );
+      return trip;
+    });
+  }
+
+  /** POST /admin/loads/:id/cancel — reuses cancelLoad, admin bypasses owner. */
+  async cancelLoad(
+    admin: { id: string; email: string },
+    id: string,
+    reason: string,
+  ): Promise<LoadResponse> {
+    return this.transact(async (session) => {
+      const load = await this.loadsService.cancelLoad(
+        id,
+        { id: admin.id, role: UserRole.ADMIN },
+        session,
+      );
+      await this.audit.record(
+        this.auditEntry(admin, 'load.cancel', 'load', id, reason),
+        session,
+      );
+      return load;
+    });
+  }
+
+  /** POST /admin/requests/:id/cancel — reuses cancelRequest as admin. */
+  async cancelRequest(
+    admin: { id: string; email: string },
+    id: string,
+    reason: string,
+  ): Promise<RequestResponse> {
+    return this.transact(async (session) => {
+      const request = await this.requestsService.cancelRequest(
+        { role: 'admin', userId: admin.id },
+        id,
+        session,
+      );
+      await this.audit.record(
+        this.auditEntry(admin, 'request.cancel', 'request', id, reason),
+        session,
+      );
+      return request;
+    });
+  }
+
+  /** POST /admin/requests/:id/reset-delivery-attempts — accepted only. */
+  async resetDeliveryAttempts(
+    admin: { id: string; email: string },
+    id: string,
+    reason: string,
+  ): Promise<RequestResponse> {
+    return this.transact(async (session) => {
+      const request = await this.requests
+        .findById(toObjectId(id))
+        .session(session)
+        .exec();
+      if (!request) {
+        throw notFound(ErrorCode.REQUEST_NOT_FOUND, 'Request not found');
+      }
+      if (request.status !== RequestStatus.ACCEPTED) {
+        throw businessError(
+          HttpStatus.CONFLICT,
+          ErrorCode.INVALID_STATUS_TRANSITION,
+          'Only accepted requests can reset delivery attempts',
+        );
+      }
+      const result = await this.requests
+        .updateOne(
+          { _id: request._id, status: RequestStatus.ACCEPTED },
+          {
+            $set: {
+              deliveryAttempts: 0,
+              deliveryAttemptsWindowStart: null,
+            },
+          },
+          { session },
+        )
+        .exec();
+      if (result.modifiedCount !== 1) {
+        throw businessError(
+          HttpStatus.CONFLICT,
+          ErrorCode.INVALID_STATUS_TRANSITION,
+          'Request is no longer accepted',
+        );
+      }
+      await this.audit.record(
+        this.auditEntry(
+          admin,
+          'request.reset-delivery-attempts',
+          'request',
+          id,
+          reason,
+        ),
+        session,
+      );
+      const fresh = await this.requests
+        .findById(request._id)
+        .session(session)
+        .exec();
+      const [serialized] = await this.requestsService.adminSerialize(
+        fresh ? [fresh] : [],
+      );
+      return serialized!;
+    });
+  }
+
+  /** DELETE /admin/ratings/:id — deletes and recomputes the rated user's stats. */
+  async deleteRating(
+    admin: { id: string; email: string },
+    id: string,
+    reason: string,
+  ): Promise<void> {
+    await this.transact(async (session) => {
+      const rating = await this.ratings
+        .findById(toObjectId(id))
+        .session(session)
+        .exec();
+      if (!rating) {
+        throw notFound(ErrorCode.RATING_NOT_FOUND, 'Rating not found');
+      }
+      await this.ratings.deleteOne({ _id: rating._id }, { session }).exec();
+      // Same recompute as RatingsService.refreshUserRating.
+      const [summary] = await this.ratings
+        .aggregate<{ avg: number; count: number }>([
+          { $match: { toUserId: rating.toUserId } },
+          {
+            $group: {
+              _id: null,
+              avg: { $avg: '$score' },
+              count: { $sum: 1 },
+            },
+          },
+        ])
+        .session(session)
+        .exec();
+      await this.users
+        .updateOne(
+          { _id: rating.toUserId },
+          {
+            $set: {
+              ratingAvg: summary
+                ? Math.round(summary.avg * 10) / 10
+                : null,
+              ratingCount: summary?.count ?? 0,
+            },
+          },
+          { session },
+        )
+        .exec();
+      await this.audit.record(
+        this.auditEntry(admin, 'rating.delete', 'rating', id, reason),
+        session,
+      );
+      return true;
+    });
+  }
+
+  /** GET /admin/audit-log — paginated, filterable by action and adminId. */
+  async listAuditLog(
+    query: AdminAuditLogQueryDto,
+  ): Promise<PaginatedResult<Record<string, unknown>>> {
+    const filter: Record<string, unknown> = {};
+    if (query.action) {
+      filter.action = query.action;
+    }
+    if (query.adminId) {
+      filter.adminId = toObjectId(query.adminId);
+    }
+    const [logs, total] = await Promise.all([
+      this.auditLogs
+        .find(filter)
+        .sort({ createdAt: -1 })
+        .skip((query.page - 1) * query.limit)
+        .limit(query.limit)
+        .exec(),
+      this.auditLogs.countDocuments(filter).exec(),
+    ]);
+    const items = logs.map((log: AuditLogDocument) => ({
+      id: log._id.toString(),
+      adminId: log.adminId.toString(),
+      adminEmail: log.adminEmail,
+      action: log.action,
+      targetType: log.targetType,
+      targetId: log.targetId.toString(),
+      reason: log.reason,
+      createdAt: log.get('createdAt') as Date,
     }));
     return paginate(items, total, query);
   }

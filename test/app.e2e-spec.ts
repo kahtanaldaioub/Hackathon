@@ -508,6 +508,7 @@ describe('AppController (e2e)', () => {
       '/api/admin/requests',
       '/api/admin/requests/000000000000000000000000',
       '/api/admin/ratings',
+      '/api/admin/audit-log',
     ]) {
       await request(app.getHttpServer()).get(path).expect(401);
     }
@@ -523,6 +524,7 @@ describe('AppController (e2e)', () => {
         '/api/admin/loads',
         '/api/admin/requests',
         '/api/admin/ratings',
+        '/api/admin/audit-log',
       ]) {
         await request(app.getHttpServer())
           .get(path)
@@ -532,10 +534,61 @@ describe('AppController (e2e)', () => {
     }
   });
 
+  it('rejects shippers and drivers from every admin mutation', async () => {
+    const id = '000000000000000000000000';
+    const mutations: [string, string][] = [
+      ['patch', `/api/admin/users/${id}/active`],
+      ['patch', `/api/admin/trips/${id}/status`],
+      ['post', `/api/admin/loads/${id}/cancel`],
+      ['post', `/api/admin/requests/${id}/cancel`],
+      ['post', `/api/admin/requests/${id}/reset-delivery-attempts`],
+      ['delete', `/api/admin/ratings/${id}`],
+    ];
+    for (const role of [UserRole.SHIPPER, UserRole.DRIVER]) {
+      const accessToken = await createAccessToken(role);
+      for (const [method, path] of mutations) {
+        await mutationRequest(method, path)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({ reason: 'long enough reason' })
+          .expect(403);
+      }
+    }
+  });
+
+  it('requires a valid reason on admin mutations', async () => {
+    const accessToken = await createAccessToken(UserRole.ADMIN);
+    const id = '000000000000000000000000';
+
+    for (const [method, path, body] of [
+      ['patch', `/api/admin/users/${id}/active`, { isActive: false }],
+      ['patch', `/api/admin/trips/${id}/status`, { status: 'completed' }],
+      ['post', `/api/admin/loads/${id}/cancel`, {}],
+      ['post', `/api/admin/requests/${id}/cancel`, { reason: 'no' }],
+      ['post', `/api/admin/requests/${id}/reset-delivery-attempts`, {}],
+      ['delete', `/api/admin/ratings/${id}`, {}],
+    ] as const) {
+      await mutationRequest(method, path)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send(body)
+        .expect(400);
+    }
+  });
+
   afterEach(async () => {
     await app.close();
     vi.unstubAllEnvs();
   });
+
+  function mutationRequest(method: string, path: string) {
+    const agent = request(app.getHttpServer());
+    if (method === 'patch') {
+      return agent.patch(path);
+    }
+    if (method === 'post') {
+      return agent.post(path);
+    }
+    return agent.delete(path);
+  }
 
   async function createAccessToken(
     role: UserRole,

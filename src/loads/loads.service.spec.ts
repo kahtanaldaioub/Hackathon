@@ -16,9 +16,11 @@ function query<T>(value: T) {
     exec: vi.fn().mockResolvedValue(value),
     select: vi.fn(),
     sort: vi.fn(),
+    session: vi.fn(),
   };
   result.select.mockReturnValue(result);
   result.sort.mockReturnValue(result);
+  result.session.mockReturnValue(result);
   return result;
 }
 

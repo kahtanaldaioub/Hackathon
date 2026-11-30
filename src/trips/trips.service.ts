@@ -246,6 +246,7 @@ export class TripsService {
       driverId?: string;
       forceCancelUndelivered?: boolean;
     },
+    session?: ClientSession,
   ): Promise<TripResponse> {
     const trip = await this.findTrip(tripId);
     if (options.actor === 'driver') {
@@ -274,19 +275,24 @@ export class TripsService {
       throw invalidTransition(trip.status, target);
     }
 
-    const session = await this.trips.db.startSession();
+    // An outer session means the caller owns the transaction (admin module).
     let updated: TripDocument | null = null;
-    try {
-      await session.withTransaction(async () => {
-        updated = await this.closeTripInTransaction(
-          session,
-          trip,
-          target,
-          options,
-        );
-      });
-    } finally {
-      await session.endSession();
+    if (session) {
+      updated = await this.closeTripInTransaction(session, trip, target, options);
+    } else {
+      const ownSession = await this.trips.db.startSession();
+      try {
+        await ownSession.withTransaction(async () => {
+          updated = await this.closeTripInTransaction(
+            ownSession,
+            trip,
+            target,
+            options,
+          );
+        });
+      } finally {
+        await ownSession.endSession();
+      }
     }
     if (!updated) {
       throw invalidTransition(trip.status, target);

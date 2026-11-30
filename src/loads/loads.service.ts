@@ -5,7 +5,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Types, type Model } from 'mongoose';
+import { Types, type ClientSession, type Model } from 'mongoose';
 import { businessError, ErrorCode } from '../common/errors.js';
 import {
   computeSegments,
@@ -116,9 +116,11 @@ export class LoadsService {
   async cancelLoad(
     loadId: string,
     actor: { id: string; role: UserRole },
+    session?: ClientSession,
   ): Promise<LoadResponse> {
     const objectId = toObjectId(loadId);
-    const load = await this.loads.findById(objectId).exec();
+    const loadQuery = this.loads.findById(objectId);
+    const load = await (session ? loadQuery.session(session) : loadQuery).exec();
     if (!load) {
       throw businessError(
         HttpStatus.NOT_FOUND,
@@ -134,19 +136,22 @@ export class LoadsService {
       );
     }
 
-    const result = await this.loads
-      .updateOne(
-        {
-          _id: load._id,
-          status: LoadStatus.OPEN,
-          activeRequestId: null,
-        },
-        { $set: { status: LoadStatus.CANCELLED } },
-      )
-      .exec();
+    const filter = {
+      _id: load._id,
+      status: LoadStatus.OPEN,
+      activeRequestId: null,
+    };
+    const update = { $set: { status: LoadStatus.CANCELLED } };
+    const result = session
+      ? await this.loads.updateOne(filter, update, { session }).exec()
+      : await this.loads.updateOne(filter, update).exec();
 
     if (result.modifiedCount !== 1) {
-      const fresh = await this.loads.findById(objectId).exec();
+      const freshQuery = this.loads.findById(objectId);
+      const fresh = await (session
+        ? freshQuery.session(session)
+        : freshQuery
+      ).exec();
       if (fresh?.status === LoadStatus.OPEN && fresh.activeRequestId) {
         throw businessError(
           HttpStatus.CONFLICT,
@@ -161,7 +166,11 @@ export class LoadsService {
       );
     }
 
-    const cancelled = await this.loads.findById(objectId).exec();
+    const cancelledQuery = this.loads.findById(objectId);
+    const cancelled = await (session
+      ? cancelledQuery.session(session)
+      : cancelledQuery
+    ).exec();
     return (await this.serializeLoads(cancelled ? [cancelled] : []))[0]!;
   }
 

@@ -231,14 +231,19 @@ export class RequestsService {
   async cancelRequest(
     actor: { role: 'shipper' | 'driver' | 'admin'; userId: string },
     id: string,
+    session?: ClientSession,
   ): Promise<RequestResponse> {
     const requestId = toObjectId(id);
-    const session = await this.requests.db.startSession();
+    // An outer session means the caller owns the transaction (admin module).
+    if (session) {
+      return this.cancelRequestInTransaction(session, actor, requestId);
+    }
+    const ownSession = await this.requests.db.startSession();
     try {
       let response: RequestResponse | undefined;
-      await session.withTransaction(async () => {
+      await ownSession.withTransaction(async () => {
         response = await this.cancelRequestInTransaction(
-          session,
+          ownSession,
           actor,
           requestId,
         );
@@ -250,7 +255,7 @@ export class RequestsService {
       }
       return response;
     } finally {
-      await session.endSession();
+      await ownSession.endSession();
     }
   }
 

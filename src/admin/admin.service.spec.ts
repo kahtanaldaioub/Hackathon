@@ -9,12 +9,16 @@ import { Rating } from '../database/schemas/rating.schema.js';
 import { TransportRequest } from '../database/schemas/request.schema.js';
 import { Trip } from '../database/schemas/trip.schema.js';
 import { User, UserRole } from '../users/schemas/user.schema.js';
+import { AuditLog } from '../database/schemas/audit-log.schema.js';
+import { AccountStatusService } from '../auth/account-status.service.js';
+import { AuditService } from '../common/audit.service.js';
 import { LoadsService } from '../loads/loads.service.js';
 import { RequestsService } from '../requests/requests.service.js';
 import { StatsService } from '../stats/stats.service.js';
 import { TripsService } from '../trips/trips.service.js';
 import { AdminService } from './admin.service.js';
 import type {
+  AdminAuditLogQueryDto,
   AdminLoadsQueryDto,
   AdminRatingsQueryDto,
   AdminRequestsQueryDto,
@@ -44,10 +48,16 @@ function page<T extends object>(overrides: Partial<T> = {}): T {
 }
 
 async function setup() {
+  const session = {
+    withTransaction: vi.fn(async (work: () => Promise<unknown>) => work()),
+    endSession: vi.fn().mockResolvedValue(undefined),
+  };
   const usersModel = {
     find: vi.fn().mockReturnValue(query([])),
     findById: vi.fn().mockReturnValue(query(null)),
     countDocuments: vi.fn().mockReturnValue(query(0)),
+    updateOne: vi.fn().mockReturnValue(query({ modifiedCount: 1 })),
+    db: { startSession: vi.fn().mockResolvedValue(session) },
   };
   const tripsModel = {
     find: vi.fn().mockReturnValue(query([])),
@@ -61,26 +71,46 @@ async function setup() {
   };
   const requestsModel = {
     find: vi.fn().mockReturnValue(query([])),
+    findById: vi.fn().mockReturnValue(query(null)),
     countDocuments: vi.fn().mockReturnValue(query(0)),
+    updateOne: vi.fn().mockReturnValue(query({ modifiedCount: 1 })),
   };
   const ratingsModel = {
     find: vi.fn().mockReturnValue(query([])),
+    findById: vi.fn().mockReturnValue(query(null)),
     countDocuments: vi.fn().mockReturnValue(query(0)),
+    deleteOne: vi.fn().mockReturnValue(query({})),
+    aggregate: vi.fn().mockReturnValue({
+      session: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue([]),
+    }),
+  };
+  const auditLogsModel = {
+    find: vi.fn().mockReturnValue(query([])),
+    countDocuments: vi.fn().mockReturnValue(query(0)),
+  };
+  const auditService = { record: vi.fn().mockResolvedValue(undefined) };
+  const accountStatus = {
+    invalidate: vi.fn(),
+    isActive: vi.fn().mockResolvedValue(true),
   };
   const citiesModel = {
     find: vi.fn().mockReturnValue(query([])),
   };
   const tripsService = {
     serializeTrips: vi.fn().mockResolvedValue([]),
+    closeTrip: vi.fn(),
   };
   const loadsService = {
     serializeLoads: vi.fn().mockResolvedValue([]),
+    cancelLoad: vi.fn(),
   };
   const requestsService = {
     adminSerialize: vi.fn().mockImplementation(async (docs: unknown[]) =>
       docs.map((doc) => ({ id: (doc as { _id: Types.ObjectId })._id.toString() })),
     ),
     adminFindOne: vi.fn(),
+    cancelRequest: vi.fn(),
   };
   const statsService = {
     corridor: vi.fn().mockResolvedValue({
@@ -105,7 +135,10 @@ async function setup() {
         useValue: requestsModel,
       },
       { provide: getModelToken(Rating.name), useValue: ratingsModel },
+      { provide: getModelToken(AuditLog.name), useValue: auditLogsModel },
       { provide: getModelToken(City.name), useValue: citiesModel },
+      { provide: AuditService, useValue: auditService },
+      { provide: AccountStatusService, useValue: accountStatus },
       { provide: TripsService, useValue: tripsService },
       { provide: LoadsService, useValue: loadsService },
       { provide: RequestsService, useValue: requestsService },
@@ -120,6 +153,10 @@ async function setup() {
     loadsModel,
     requestsModel,
     ratingsModel,
+    auditLogsModel,
+    auditService,
+    accountStatus,
+    session,
     citiesModel,
     tripsService,
     loadsService,
@@ -442,5 +479,374 @@ describe('AdminService requests and ratings', () => {
         toUser: { id: toId.toString(), name: 'Driver', role: 'driver' },
       }),
     );
+  });
+});
+
+describe('AdminService mutations', () => {
+  const admin = {
+    id: new Types.ObjectId().toString(),
+    email: 'admin@example.com',
+  };
+  const reason = 'Confirmed abuse after user report';
+
+  function adminUserDoc(overrides: Record<string, unknown> = {}) {
+    return {
+      _id: new Types.ObjectId(),
+      email: 'user@example.com',
+      role: UserRole.SHIPPER,
+      name: 'User',
+      phone: '+963900000000',
+      isActive: true,
+      ratingAvg: null,
+      ratingCount: 0,
+      get: () => new Date('2026-01-01'),
+      ...overrides,
+    };
+  }
+
+  it('disables a user, audits in the same session and invalidates the cache', async () => {
+    const { service, usersModel, auditService, accountStatus, session } =
+      await setup();
+    const target = adminUserDoc();
+    usersModel.findById
+      .mockReturnValueOnce(query(target))
+      .mockReturnValueOnce(
+        query({ ...target, isActive: false, get: target.get }),
+      );
+
+    const result = await service.setUserActive(admin, target._id.toString(), {
+      isActive: false,
+      reason,
+    });
+
+    expect(result.isActive).toBe(false);
+    expect(usersModel.updateOne).toHaveBeenCalledWith(
+      { _id: target._id, isActive: { $ne: false } },
+      { $set: { isActive: false } },
+      { session },
+    );
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        adminId: admin.id,
+        adminEmail: admin.email,
+        action: 'user.disable',
+        targetType: 'user',
+        targetId: target._id,
+        reason,
+      }),
+      session,
+    );
+    expect(accountStatus.invalidate).toHaveBeenCalledWith(
+      target._id.toString(),
+    );
+    expect(session.withTransaction).toHaveBeenCalled();
+  });
+
+  it('enables a user with the user.enable audit action', async () => {
+    const { service, usersModel, auditService } = await setup();
+    const target = adminUserDoc({ isActive: false });
+    usersModel.findById
+      .mockReturnValueOnce(query(target))
+      .mockReturnValueOnce(query({ ...target, isActive: true }));
+
+    await service.setUserActive(admin, target._id.toString(), {
+      isActive: true,
+      reason,
+    });
+
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'user.enable' }),
+      expect.anything(),
+    );
+  });
+
+  it('refuses CANNOT_DISABLE_SELF and writes no audit', async () => {
+    const { service, usersModel, auditService } = await setup();
+    const target = adminUserDoc({
+      _id: new Types.ObjectId(admin.id),
+      role: UserRole.ADMIN,
+    });
+    usersModel.findById.mockReturnValue(query(target));
+
+    await expect(
+      service.setUserActive(admin, target._id.toString(), {
+        isActive: false,
+        reason,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'CANNOT_DISABLE_SELF' }),
+    });
+    expect(auditService.record).not.toHaveBeenCalled();
+  });
+
+  it('refuses LAST_ADMIN when no other active admin remains', async () => {
+    const { service, usersModel, auditService } = await setup();
+    const target = adminUserDoc({ role: UserRole.ADMIN, isActive: true });
+    usersModel.findById.mockReturnValue(query(target));
+    usersModel.countDocuments.mockReturnValue(query(0));
+
+    await expect(
+      service.setUserActive(admin, target._id.toString(), {
+        isActive: false,
+        reason,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'LAST_ADMIN' }),
+    });
+    expect(auditService.record).not.toHaveBeenCalled();
+  });
+
+  it('allows disabling an admin while another active admin exists', async () => {
+    const { service, usersModel, auditService } = await setup();
+    const target = adminUserDoc({ role: UserRole.ADMIN, isActive: true });
+    usersModel.findById
+      .mockReturnValueOnce(query(target))
+      .mockReturnValueOnce(query({ ...target, isActive: false }));
+    usersModel.countDocuments.mockReturnValue(query(1));
+
+    const result = await service.setUserActive(admin, target._id.toString(), {
+      isActive: false,
+      reason,
+    });
+
+    expect(result.isActive).toBe(false);
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'user.disable' }),
+      expect.anything(),
+    );
+  });
+
+  it('delegates trip status to closeTrip with the admin actor and audits', async () => {
+    const { service, tripsService, auditService, session } = await setup();
+    const tripId = new Types.ObjectId().toString();
+    tripsService.closeTrip.mockResolvedValue({ id: tripId });
+
+    const result = await service.updateTripStatus(admin, tripId, {
+      status: TripStatus.COMPLETED,
+      reason,
+      forceCancelUndelivered: true,
+    });
+
+    expect(result).toEqual({ id: tripId });
+    expect(tripsService.closeTrip).toHaveBeenCalledWith(
+      tripId,
+      TripStatus.COMPLETED,
+      { actor: 'admin', forceCancelUndelivered: true },
+      session,
+    );
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'trip.status', targetId: tripId }),
+      session,
+    );
+  });
+
+  it('delegates load cancel to cancelLoad as admin and audits', async () => {
+    const { service, loadsService, auditService, session } = await setup();
+    const loadId = new Types.ObjectId().toString();
+    loadsService.cancelLoad.mockResolvedValue({ id: loadId });
+
+    await service.cancelLoad(admin, loadId, reason);
+
+    expect(loadsService.cancelLoad).toHaveBeenCalledWith(
+      loadId,
+      { id: admin.id, role: UserRole.ADMIN },
+      session,
+    );
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'load.cancel', targetId: loadId }),
+      session,
+    );
+  });
+
+  it('delegates request cancel to cancelRequest as admin and audits', async () => {
+    const { service, requestsService, auditService, session } = await setup();
+    const requestId = new Types.ObjectId().toString();
+    requestsService.cancelRequest.mockResolvedValue({ id: requestId });
+
+    await service.cancelRequest(admin, requestId, reason);
+
+    expect(requestsService.cancelRequest).toHaveBeenCalledWith(
+      { role: 'admin', userId: admin.id },
+      requestId,
+      session,
+    );
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'request.cancel', targetId: requestId }),
+      session,
+    );
+  });
+
+  it('leaves no audit record when the delegated action fails', async () => {
+    const { service, requestsService, auditService } = await setup();
+    requestsService.cancelRequest.mockRejectedValue(new Error('boom'));
+
+    await expect(
+      service.cancelRequest(admin, new Types.ObjectId().toString(), reason),
+    ).rejects.toThrow('boom');
+    expect(auditService.record).not.toHaveBeenCalled();
+  });
+
+  it('resets delivery attempts on an accepted request and audits', async () => {
+    const { service, requestsModel, requestsService, auditService, session } =
+      await setup();
+    const requestId = new Types.ObjectId();
+    const request = {
+      _id: requestId,
+      status: RequestStatus.ACCEPTED,
+      deliveryAttempts: 5,
+      deliveryAttemptsWindowStart: new Date(),
+    };
+    requestsModel.findById
+      .mockReturnValueOnce(query(request))
+      .mockReturnValueOnce(query(request));
+    requestsService.adminSerialize.mockResolvedValue([{ id: 'r1' }]);
+
+    const result = await service.resetDeliveryAttempts(
+      admin,
+      requestId.toString(),
+      reason,
+    );
+
+    expect(result).toEqual({ id: 'r1' });
+    expect(requestsModel.updateOne).toHaveBeenCalledWith(
+      { _id: requestId, status: RequestStatus.ACCEPTED },
+      {
+        $set: { deliveryAttempts: 0, deliveryAttemptsWindowStart: null },
+      },
+      { session },
+    );
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'request.reset-delivery-attempts',
+        targetId: requestId.toString(),
+      }),
+      session,
+    );
+  });
+
+  it('rejects reset-delivery-attempts on a non-accepted request', async () => {
+    const { service, requestsModel, auditService } = await setup();
+    requestsModel.findById.mockReturnValue(
+      query({ _id: new Types.ObjectId(), status: RequestStatus.PENDING }),
+    );
+
+    await expect(
+      service.resetDeliveryAttempts(
+        admin,
+        new Types.ObjectId().toString(),
+        reason,
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'INVALID_STATUS_TRANSITION' }),
+    });
+    expect(requestsModel.updateOne).not.toHaveBeenCalled();
+    expect(auditService.record).not.toHaveBeenCalled();
+  });
+
+  it('deletes a rating, recomputes the rated user and audits', async () => {
+    const { service, ratingsModel, usersModel, auditService, session } =
+      await setup();
+    const toUserId = new Types.ObjectId();
+    ratingsModel.findById.mockReturnValue(
+      query({
+        _id: new Types.ObjectId(),
+        requestId: new Types.ObjectId(),
+        fromUserId: new Types.ObjectId(),
+        toUserId,
+        score: 5,
+      }),
+    );
+    ratingsModel.aggregate.mockReturnValue({
+      session: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue([{ avg: 4.5, count: 2 }]),
+    });
+
+    await service.deleteRating(admin, new Types.ObjectId().toString(), reason);
+
+    expect(usersModel.updateOne).toHaveBeenCalledWith(
+      { _id: toUserId },
+      { $set: { ratingAvg: 4.5, ratingCount: 2 } },
+      { session },
+    );
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'rating.delete' }),
+      session,
+    );
+  });
+
+  it('sets ratingAvg to null when the last rating is removed', async () => {
+    const { service, ratingsModel, usersModel } = await setup();
+    ratingsModel.findById.mockReturnValue(
+      query({
+        _id: new Types.ObjectId(),
+        toUserId: new Types.ObjectId(),
+        score: 4,
+      }),
+    );
+    ratingsModel.aggregate.mockReturnValue({
+      session: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue([]),
+    });
+
+    await service.deleteRating(admin, new Types.ObjectId().toString(), reason);
+
+    expect(usersModel.updateOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { $set: { ratingAvg: null, ratingCount: 0 } },
+      expect.anything(),
+    );
+  });
+
+  it('returns RATING_NOT_FOUND for a missing rating', async () => {
+    const { service } = await setup();
+    await expect(
+      service.deleteRating(admin, new Types.ObjectId().toString(), reason),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'RATING_NOT_FOUND' }),
+    });
+  });
+});
+
+describe('AdminService audit log', () => {
+  it('lists audit entries filtered by action and adminId', async () => {
+    const { service, auditLogsModel } = await setup();
+    const adminId = new Types.ObjectId();
+    const log = {
+      _id: new Types.ObjectId(),
+      adminId,
+      adminEmail: 'admin@example.com',
+      action: 'request.cancel',
+      targetType: 'request',
+      targetId: new Types.ObjectId(),
+      reason: 'Driver unresponsive',
+      get: () => new Date('2026-03-01'),
+    };
+    auditLogsModel.find.mockReturnValue(query([log]));
+    auditLogsModel.countDocuments.mockReturnValue(query(1));
+
+    const result = await service.listAuditLog(
+      page<AdminAuditLogQueryDto>({
+        action: 'request.cancel',
+        adminId: adminId.toString(),
+      }),
+    );
+
+    expect(auditLogsModel.find).toHaveBeenCalledWith({
+      action: 'request.cancel',
+      adminId,
+    });
+    expect(result.items[0]).toEqual(
+      expect.objectContaining({
+        adminId: adminId.toString(),
+        adminEmail: 'admin@example.com',
+        action: 'request.cancel',
+        targetType: 'request',
+        reason: 'Driver unresponsive',
+      }),
+    );
+    expect(result.total).toBe(1);
   });
 });
