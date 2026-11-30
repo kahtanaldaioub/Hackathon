@@ -4,7 +4,7 @@ Where the project stands and what is left. **Read this first** if you are
 picking up the work (teammate or AI agent), and **update it** whenever you
 finish or start something. Keep it short and current; history lives in git.
 
-_Last updated: 2026-11-29 · by Claude · all backend work merged into `main` (PRs #6 to #10)_
+_Last updated: 2026-11-30 · contract v0.3 fully implemented (admin module, disabled accounts, idempotency, seed stuck cases)_
 
 ---
 
@@ -62,11 +62,20 @@ Rules:
   - `GET /cities` cached in memory for one hour
   - `@CurrentUser()` (`src/auth/current-user.decorator.ts`) replaces `@Req()` in every controller
 - [x] **Fix** (PR #10): accepting a request needs the trip to be `scheduled` with its departure still ahead (checked in the trip lock), otherwise `409 INVALID_STATUS_TRANSITION`. Rejecting stays allowed
-- [x] Lint, `tsc`, build, unit tests (77) and e2e tests (12) pass on `main`
+- [x] **Contract v0.3 backend** (uncommitted work, all tasks done):
+  - Disabled accounts: `User.isActive`, `403 ACCOUNT_DISABLED` on login/refresh/every authed route; `AccountStatusService` = 30 s in-memory cache + `invalidate(userId)` for the admin path
+  - `POST /loads/:id/cancel` (`LoadsService.cancelLoad`, admin-reusable)
+  - Extended `POST /requests/:id/cancel` (`RequestsService.cancelRequest` with actor shipper/driver/admin, `cancelledBy`/`cancelledAt`, delivery code cleared)
+  - `TripsService.closeTrip` (driver + admin variants, `forceCancelUndelivered`, `TRIP_HAS_UNDELIVERED_REQUESTS`)
+  - `src/admin` module: all §5.11 read endpoints (paginated, `q`/filters, admin privacy = both phones, `deliveryCode` always null), overview with `stuck` block + `stats`, all mutations with `reason` + `AuditLog` in the same transaction, `GET /admin/audit-log`
+  - `Idempotency-Key` on `POST /loads` + `POST /requests`: `src/common/idempotency/` (`@Idempotent()` decorator, reservation pattern on the `IdempotencyKey` collection, 24 h TTL, `IDEMPOTENCY_KEY_REUSED`, poll-then-replay for in-progress)
+  - Seed: stuck cases for the admin demo (in-progress trip >24 h with accepted+locked request, duplicate open load, old open load, extra deletable rating, disabled `shipper3@demo.test`), `ensureAdmin()` for `DEFAULT_ADMIN_EMAIL`
+- [x] Lint, `tsc`, build, unit tests (188) and e2e tests (31) pass
 
 ### Still open
 
-- [ ] Update `README.md` (Arabic) with the new behavior: stale-request job, accept refused after departure, interceptors, timeout, cache, Swagger. Good judge answers: "where did you use interceptors / scheduled jobs?"
+- [ ] Commit/PR the v0.3 work (team rule: no commits without the team lead's approval)
+- [ ] Re-run `npm run seed` against the real DB and eyeball `/admin/overview` stuck numbers + `/stats/corridor` (~128 vs 250, ~52%)
 
 **Together, at the end**
 
@@ -130,6 +139,10 @@ npm run lint
 - **The stale-request job runs in every app instance**, including `npm run start:dev` on your machine. Pointed at the shared Atlas database, your local app also rejects other people's stale pending requests. That is the intended behavior, but don't be surprised by it while testing.
 - A `pending` request on a trip that has left can only be **rejected** (by the driver, or by the job within 5 minutes); accepting it returns `409`.
 - Swagger's DTO schemas come from the build plugin, so they appear with `npm run start:dev` / `nest build`, not in Vitest.
+- **`isActive` cache:** the JWT carries no `isActive`; `JwtAuthGuard` asks `AccountStatusService` (30 s in-memory cache). A disabled user keeps access for up to ~30 s unless `AdminService.setUserActive` calls `invalidate(userId)` — it does. Cache is per-instance: multi-instance deploys would need shared invalidation or a DB read per request.
+- **Idempotency:** `Idempotency-Key` reservations live in `idempotencykeys` (unique `userId+key`, TTL 24 h). A retry arriving while the first handler still runs (the 408 case) polls up to ~9 s, then replays the stored response or returns `408 REQUEST_TIMEOUT`. The hash is over key-sorted JSON, so key order doesn't matter. `DELETE`-style admin routes are NOT idempotent-covered (contract only names the two POSTs).
+- **Admin mutations** all go through `transact()` in `AdminService`: work + `AuditService.record` in one Mongo transaction — no action without its audit entry. `AdminService` needs a non-undefined return from the work callback.
+- **Seed stuck cases** reuse real timestamps: the locked delivery's `deliveryAttemptsWindowStart` is seed time, so `lockedDeliveries` only shows for ~15 min after seeding (re-run `npm run seed` before the demo). The in-progress trip is sized to keep corridor occupancy ≈52%.
 
 ## Not verified yet
 

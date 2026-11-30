@@ -75,10 +75,44 @@ export class TransportRequest {
 
   @Prop({ type: Date, default: null })
   deliveredAt!: Date | null;
+
+  /** Who cancelled the request. Internal only — not in the contract's JSON. */
+  @Prop({
+    type: String,
+    enum: ['shipper', 'driver', 'admin'],
+    default: null,
+  })
+  cancelledBy!: 'shipper' | 'driver' | 'admin' | null;
+
+  @Prop({ type: Date, default: null })
+  cancelledAt!: Date | null;
 }
 
 export type TransportRequestDocument = HydratedDocument<TransportRequest>;
 export const TransportRequestSchema =
   SchemaFactory.createForClass(TransportRequest);
 TransportRequestSchema.plugin(toJsonPlugin);
+// `cancelledBy`/`cancelledAt` are internal audit fields; the contract's
+// Request shape (section 4) does not expose them.
+const baseTransform = (
+  TransportRequestSchema.get('toJSON') as {
+    transform?: (
+      doc: never,
+      ret: never,
+      options?: never,
+    ) => Record<string, unknown>;
+  } | null
+)?.transform;
+TransportRequestSchema.set('toJSON', {
+  virtuals: false,
+  versionKey: false,
+  transform(doc, ret) {
+    const result = (
+      baseTransform ? baseTransform(doc as never, ret as never) : ret
+    ) as Record<string, unknown>;
+    delete result.cancelledBy;
+    delete result.cancelledAt;
+    return result;
+  },
+});
 TransportRequestSchema.index({ tripId: 1, status: 1 });

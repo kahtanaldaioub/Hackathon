@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AuditService } from './audit.service.js';
 import { HttpExceptionFilter } from './filters/http-exception.filter.js';
 import { LoggingInterceptor } from './interceptors/logging.interceptor.js';
 import { TimeoutInterceptor } from './interceptors/timeout.interceptor.js';
@@ -14,6 +15,7 @@ export const DEFAULT_RATE_LIMIT = { ttl: 60_000, limit: 100 };
     ThrottlerModule.forRoot([{ name: 'default', ...DEFAULT_RATE_LIMIT }]),
   ],
   providers: [
+    AuditService,
     {
       provide: APP_FILTER,
       useClass: HttpExceptionFilter,
@@ -37,5 +39,6 @@ export const DEFAULT_RATE_LIMIT = { ttl: 60_000, limit: 100 };
       useClass: TimeoutInterceptor,
     },
   ],
+  exports: [AuditService],
 })
 export class CommonModule {}

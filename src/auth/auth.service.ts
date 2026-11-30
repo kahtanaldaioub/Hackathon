@@ -63,6 +63,16 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
+    // Checked only after the password verifies, so a wrong password still
+    // gets 401 and doesn't reveal that the account is disabled.
+    if (user.isActive === false) {
+      throw businessError(
+        HttpStatus.FORBIDDEN,
+        ErrorCode.ACCOUNT_DISABLED,
+        'This account is disabled',
+      );
+    }
+
     return this.createSession(user);
   }
 
@@ -71,6 +81,13 @@ export class AuthService {
     const user = await this.users.findById(payload.sub).exec();
     if (!user) {
       throw new UnauthorizedException('Invalid refresh token');
+    }
+    if (user.isActive === false) {
+      throw businessError(
+        HttpStatus.FORBIDDEN,
+        ErrorCode.ACCOUNT_DISABLED,
+        'This account is disabled',
+      );
     }
 
     const sessionId = new Types.ObjectId(payload.sid);

@@ -55,6 +55,9 @@ async function setup() {
       get: () => new Date(),
     })),
     db: { startSession: vi.fn() },
+    collection: {
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
+    },
   };
   const trucksModel = {
     findById: vi.fn().mockReturnValue(query(truck)),
@@ -73,8 +76,23 @@ async function setup() {
         ]),
       ),
   };
+  const state = {
+    /** Requests still pending or accepted, seen by closeTripInTransaction. */
+    openRequests: [] as { _id: Types.ObjectId; status: RequestStatus }[],
+    /** Requests reserving capacity, seen by serializeTrips. */
+    capacityReservations: [] as Record<string, unknown>[],
+  };
   const requestsModel = {
-    find: vi.fn().mockReturnValue(query([])),
+    find: vi.fn().mockImplementation((filter?: { status?: { $in?: unknown[] } }) => {
+      const statuses = (filter?.status?.$in ?? []) as unknown[];
+      // closeTripInTransaction scans [pending, accepted]; serializeTrips scans
+      // the capacity-reserving statuses, which are the only ones with delivered.
+      return query(
+        statuses.includes(RequestStatus.DELIVERED)
+          ? state.capacityReservations
+          : state.openRequests,
+      );
+    }),
     countDocuments: vi.fn(),
     updateMany: vi.fn().mockReturnValue(query({})),
   };
@@ -113,6 +131,8 @@ async function setup() {
     tripsModel,
     trucksModel,
     requestsModel,
+    loadsModel,
+    state,
     validDto,
   };
 }
@@ -213,7 +233,8 @@ describe('TripsService.updateStatus', () => {
   });
 
   it('refuses to cancel a trip with an accepted request', async () => {
-    const { service, driverId, tripsModel, requestsModel } = await setup();
+    const { service, driverId, tripsModel, requestsModel, state } =
+      await setup();
     tripsModel.findById.mockReturnValue(
       query(existingTrip(driverId, TripStatus.SCHEDULED)),
     );
@@ -221,7 +242,9 @@ describe('TripsService.updateStatus', () => {
       withTransaction: (work: () => Promise<unknown>) => work(),
       endSession: vi.fn(),
     });
-    requestsModel.countDocuments.mockReturnValue(query(1));
+    state.openRequests = [
+      { _id: new Types.ObjectId(), status: RequestStatus.ACCEPTED },
+    ];
 
     await expect(
       service.updateStatus(
@@ -232,9 +255,7 @@ describe('TripsService.updateStatus', () => {
     ).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'TRIP_HAS_ACCEPTED_REQUESTS' }),
     });
-    expect(requestsModel.countDocuments).toHaveBeenCalledWith(
-      expect.objectContaining({ status: RequestStatus.ACCEPTED }),
-    );
+    expect(requestsModel.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses to change another driver's trip", async () => {
@@ -251,6 +272,268 @@ describe('TripsService.updateStatus', () => {
         new Types.ObjectId().toString(),
         TripStatus.IN_PROGRESS,
       ),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'FORBIDDEN' }),
+    });
+  });
+});
+
+describe('TripsService.closeTrip', () => {
+  /** A trip doc complete enough for findTrip + serializeTrips. */
+  function fullTrip(
+    driverId: string,
+    status: TripStatus,
+    cities: { latakia: { _id: Types.ObjectId }; tartus: { _id: Types.ObjectId } },
+  ) {
+    const now = new Date();
+    return {
+      _id: new Types.ObjectId(),
+      driverId: new Types.ObjectId(driverId),
+      truckId: new Types.ObjectId(),
+      capacityKg: 1500,
+      pricePerKg: 10,
+      status,
+      stops: [
+        {
+          _id: new Types.ObjectId(),
+          order: 0,
+          cityId: cities.latakia._id,
+          expectedTime: new Date(now.getTime() - hour),
+        },
+        {
+          _id: new Types.ObjectId(),
+          order: 1,
+          cityId: cities.tartus._id,
+          expectedTime: now,
+        },
+      ],
+      originCityId: cities.latakia._id,
+      destinationCityId: cities.tartus._id,
+      departureTime: new Date(now.getTime() - hour),
+      returnOfTripId: null,
+      get: () => now,
+    };
+  }
+
+  function mockSession(tripsModel: {
+    db: { startSession: ReturnType<typeof vi.fn> };
+  }) {
+    tripsModel.db.startSession.mockResolvedValue({
+      withTransaction: (work: () => Promise<unknown>) => work(),
+      endSession: vi.fn(),
+    });
+  }
+
+  function mockClose(
+    tripsModel: {
+      findById: ReturnType<typeof vi.fn>;
+      findOneAndUpdate: ReturnType<typeof vi.fn>;
+    },
+    trip: Record<string, unknown>,
+    target: TripStatus,
+  ) {
+    tripsModel.findById.mockReturnValue(query(trip));
+    tripsModel.findOneAndUpdate.mockReturnValue(
+      query({ ...trip, status: target }),
+    );
+  }
+
+  it('blocks the driver completing a trip that still has an accepted request', async () => {
+    const { service, driverId, tripsModel, state, cities } = await setup();
+    const trip = fullTrip(driverId, TripStatus.IN_PROGRESS, cities);
+    mockClose(tripsModel, trip, TripStatus.COMPLETED);
+    mockSession(tripsModel);
+    state.openRequests = [
+      { _id: new Types.ObjectId(), status: RequestStatus.ACCEPTED },
+    ];
+
+    await expect(
+      service.updateStatus(driverId, trip._id.toString(), TripStatus.COMPLETED),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({
+        code: 'TRIP_HAS_UNDELIVERED_REQUESTS',
+      }),
+    });
+  });
+
+  it('lets the driver complete once every request is delivered', async () => {
+    const { service, driverId, tripsModel, state, cities } = await setup();
+    const trip = fullTrip(driverId, TripStatus.IN_PROGRESS, cities);
+    mockClose(tripsModel, trip, TripStatus.COMPLETED);
+    mockSession(tripsModel);
+    // Delivered requests are neither pending nor accepted: nothing to unwind.
+    state.openRequests = [];
+
+    const response = await service.updateStatus(
+      driverId,
+      trip._id.toString(),
+      TripStatus.COMPLETED,
+    );
+
+    expect(response.status).toBe(TripStatus.COMPLETED);
+    expect(tripsModel.collection.updateOne).toHaveBeenCalledWith(
+      { _id: trip._id },
+      { $inc: { __v: 1 } },
+      expect.objectContaining({ session: expect.anything() }),
+    );
+  });
+
+  it('rejects pending requests and reopens their loads when a driver cancels', async () => {
+    const { service, driverId, tripsModel, requestsModel, loadsModel, state, cities } =
+      await setup();
+    const trip = fullTrip(driverId, TripStatus.SCHEDULED, cities);
+    mockClose(tripsModel, trip, TripStatus.CANCELLED);
+    mockSession(tripsModel);
+    const pendingId = new Types.ObjectId();
+    state.openRequests = [{ _id: pendingId, status: RequestStatus.PENDING }];
+
+    const response = await service.updateStatus(
+      driverId,
+      trip._id.toString(),
+      TripStatus.CANCELLED,
+    );
+
+    expect(response.status).toBe(TripStatus.CANCELLED);
+    expect(requestsModel.updateMany).toHaveBeenCalledWith(
+      { _id: { $in: [pendingId] }, status: RequestStatus.PENDING },
+      { $set: { status: RequestStatus.REJECTED } },
+      expect.any(Object),
+    );
+    expect(loadsModel.updateMany).toHaveBeenCalledWith(
+      { activeRequestId: { $in: [pendingId] } },
+      { $set: { status: 'open', activeRequestId: null } },
+      expect.any(Object),
+    );
+  });
+
+  it('lets an admin cancel an in-progress trip, cancelling accepted requests', async () => {
+    const { service, driverId, tripsModel, requestsModel, loadsModel, state, cities } =
+      await setup();
+    const trip = fullTrip(driverId, TripStatus.IN_PROGRESS, cities);
+    mockClose(tripsModel, trip, TripStatus.CANCELLED);
+    mockSession(tripsModel);
+    const acceptedId = new Types.ObjectId();
+    const pendingId = new Types.ObjectId();
+    state.openRequests = [
+      { _id: acceptedId, status: RequestStatus.ACCEPTED },
+      { _id: pendingId, status: RequestStatus.PENDING },
+    ];
+
+    const response = await service.closeTrip(
+      trip._id.toString(),
+      TripStatus.CANCELLED,
+      { actor: 'admin' },
+    );
+
+    expect(response.status).toBe(TripStatus.CANCELLED);
+    expect(requestsModel.updateMany).toHaveBeenCalledWith(
+      { _id: { $in: [acceptedId] }, status: RequestStatus.ACCEPTED },
+      {
+        $set: expect.objectContaining({
+          status: RequestStatus.CANCELLED,
+          cancelledBy: 'admin',
+          deliveryCode: null,
+        }),
+      },
+      expect.any(Object),
+    );
+    expect(loadsModel.updateMany).toHaveBeenCalledWith(
+      { activeRequestId: { $in: [acceptedId] } },
+      { $set: { status: 'open', activeRequestId: null } },
+      expect.any(Object),
+    );
+    expect(requestsModel.updateMany).toHaveBeenCalledWith(
+      { _id: { $in: [pendingId] }, status: RequestStatus.PENDING },
+      { $set: { status: RequestStatus.REJECTED } },
+      expect.any(Object),
+    );
+  });
+
+  it('blocks an admin completing with accepted requests unless forced', async () => {
+    const { service, driverId, tripsModel, requestsModel, state, cities } =
+      await setup();
+    const trip = fullTrip(driverId, TripStatus.IN_PROGRESS, cities);
+    mockClose(tripsModel, trip, TripStatus.COMPLETED);
+    mockSession(tripsModel);
+    state.openRequests = [
+      { _id: new Types.ObjectId(), status: RequestStatus.ACCEPTED },
+    ];
+
+    await expect(
+      service.closeTrip(trip._id.toString(), TripStatus.COMPLETED, {
+        actor: 'admin',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({
+        code: 'TRIP_HAS_UNDELIVERED_REQUESTS',
+      }),
+    });
+    expect(requestsModel.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin force-complete, cancelling the undelivered requests', async () => {
+    const { service, driverId, tripsModel, requestsModel, loadsModel, state, cities } =
+      await setup();
+    const trip = fullTrip(driverId, TripStatus.SCHEDULED, cities);
+    mockClose(tripsModel, trip, TripStatus.COMPLETED);
+    mockSession(tripsModel);
+    const acceptedId = new Types.ObjectId();
+    state.openRequests = [
+      { _id: acceptedId, status: RequestStatus.ACCEPTED },
+    ];
+
+    const response = await service.closeTrip(
+      trip._id.toString(),
+      TripStatus.COMPLETED,
+      { actor: 'admin', forceCancelUndelivered: true },
+    );
+
+    expect(response.status).toBe(TripStatus.COMPLETED);
+    expect(requestsModel.updateMany).toHaveBeenCalledWith(
+      { _id: { $in: [acceptedId] }, status: RequestStatus.ACCEPTED },
+      expect.objectContaining({
+        $set: expect.objectContaining({ status: RequestStatus.CANCELLED }),
+      }),
+      expect.any(Object),
+    );
+    expect(loadsModel.updateMany).toHaveBeenCalledWith(
+      { activeRequestId: { $in: [acceptedId] } },
+      { $set: { status: 'open', activeRequestId: null } },
+      expect.any(Object),
+    );
+  });
+
+  it('refuses admin closes from completed or cancelled trips', async () => {
+    const { service, driverId, tripsModel, cities } = await setup();
+    const trip = fullTrip(driverId, TripStatus.COMPLETED, cities);
+    mockClose(tripsModel, trip, TripStatus.CANCELLED);
+    mockSession(tripsModel);
+
+    await expect(
+      service.closeTrip(trip._id.toString(), TripStatus.CANCELLED, {
+        actor: 'admin',
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'INVALID_STATUS_TRANSITION' }),
+    });
+  });
+
+  it('refuses a driver closing a trip they do not own', async () => {
+    const { service, tripsModel, cities } = await setup();
+    const trip = fullTrip(
+      new Types.ObjectId().toString(),
+      TripStatus.IN_PROGRESS,
+      cities,
+    );
+    mockClose(tripsModel, trip, TripStatus.COMPLETED);
+
+    await expect(
+      service.closeTrip(trip._id.toString(), TripStatus.COMPLETED, {
+        actor: 'driver',
+        driverId: new Types.ObjectId().toString(),
+      }),
     ).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'FORBIDDEN' }),
     });

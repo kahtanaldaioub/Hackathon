@@ -165,6 +165,7 @@ function setup(
   };
   const tripModel = {
     findById: vi.fn().mockReturnValue(query(trip)),
+    find: vi.fn().mockReturnValue(query([trip])),
     collection: {
       updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
     },
@@ -303,7 +304,10 @@ describe('RequestsService actions', () => {
     const state = setup({ updatedStatus: RequestStatus.CANCELLED });
     const { service, module } = await state.createService();
 
-    const response = await service.cancel(state.shipperId, state.requestId);
+    const response = await service.cancelRequest(
+      { role: 'shipper', userId: state.shipperId },
+      state.requestId,
+    );
 
     expect(response.status).toBe(RequestStatus.CANCELLED);
     expect(response.deliveryCode).toBeNull();
@@ -311,6 +315,271 @@ describe('RequestsService actions', () => {
     expect(response.shipper.phone).toBeNull();
     expect(state.tripModel.collection.updateOne).not.toHaveBeenCalled();
     expect(state.loadUpdate.exec).toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('lets the shipper cancel an accepted request while the trip is scheduled', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      updatedStatus: RequestStatus.CANCELLED,
+      deliveryCode: '048213',
+    });
+    const { service, module } = await state.createService();
+
+    const response = await service.cancelRequest(
+      { role: 'shipper', userId: state.shipperId },
+      state.requestId,
+    );
+
+    expect(response.status).toBe(RequestStatus.CANCELLED);
+    expect(response.deliveryCode).toBeNull();
+    expect(response.driver.phone).toBeNull();
+    expect(response.shipper.phone).toBeNull();
+    expect(state.requestModel.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: expect.anything(), status: RequestStatus.ACCEPTED },
+      {
+        $set: expect.objectContaining({
+          status: RequestStatus.CANCELLED,
+          cancelledBy: 'shipper',
+          deliveryCode: null,
+          deliveryAttempts: 0,
+          deliveryAttemptsWindowStart: null,
+        }),
+      },
+      expect.any(Object),
+    );
+    // Same trip lock as accept: scheduled + departure still ahead.
+    expect(state.tripModel.collection.updateOne).toHaveBeenCalledWith(
+      {
+        _id: expect.anything(),
+        status: TripStatus.SCHEDULED,
+        departureTime: { $gt: expect.any(Date) },
+      },
+      { $inc: { __v: 1 } },
+      expect.objectContaining({ session: state.session }),
+    );
+    // Load goes back to open with the active request cleared.
+    expect(state.loadModel.updateOne).toHaveBeenCalledWith(
+      expect.any(Object),
+      {
+        $set: { status: 'open', activeRequestId: null },
+      },
+      expect.objectContaining({ session: state.session }),
+    );
+    await module.close();
+  });
+
+  it('lets the driver on the trip cancel an accepted request while scheduled', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      updatedStatus: RequestStatus.CANCELLED,
+    });
+    const { service, module } = await state.createService();
+
+    const response = await service.cancelRequest(
+      { role: 'driver', userId: state.actorId },
+      state.requestId,
+    );
+
+    expect(response.status).toBe(RequestStatus.CANCELLED);
+    expect(state.requestModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        $set: expect.objectContaining({ cancelledBy: 'driver' }),
+      }),
+      expect.any(Object),
+    );
+    await module.close();
+  });
+
+  it('refuses shipper and driver cancels of an accepted request once the trip has left', async () => {
+    for (const role of ['shipper', 'driver'] as const) {
+      const state = setup({
+        requestStatus: RequestStatus.ACCEPTED,
+        updatedStatus: RequestStatus.CANCELLED,
+      });
+      state.tripModel.collection.updateOne.mockResolvedValue({
+        matchedCount: 0,
+      });
+      const { service, module } = await state.createService();
+      const userId =
+        role === 'shipper' ? state.shipperId : state.actorId;
+
+      await expect(
+        service.cancelRequest({ role, userId }, state.requestId),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({
+          code: 'INVALID_STATUS_TRANSITION',
+        }),
+      });
+      expect(state.requestModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(state.loadModel.updateOne).not.toHaveBeenCalled();
+      await module.close();
+    }
+  });
+
+  it('lets an admin cancel an accepted request even after the trip has left', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      updatedStatus: RequestStatus.CANCELLED,
+    });
+    state.tripModel.collection.updateOne.mockResolvedValue({
+      matchedCount: 0,
+    });
+    const { service, module } = await state.createService();
+
+    const response = await service.cancelRequest(
+      { role: 'admin', userId: new Types.ObjectId().toString() },
+      state.requestId,
+    );
+
+    expect(response.status).toBe(RequestStatus.CANCELLED);
+    // Admin path takes no scheduled-trip lock.
+    expect(state.tripModel.collection.updateOne).not.toHaveBeenCalled();
+    expect(state.requestModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        $set: expect.objectContaining({ cancelledBy: 'admin' }),
+      }),
+      expect.any(Object),
+    );
+    await module.close();
+  });
+
+  it('lets an admin cancel a pending request', async () => {
+    const state = setup({ updatedStatus: RequestStatus.CANCELLED });
+    const { service, module } = await state.createService();
+
+    const response = await service.cancelRequest(
+      { role: 'admin', userId: new Types.ObjectId().toString() },
+      state.requestId,
+    );
+
+    expect(response.status).toBe(RequestStatus.CANCELLED);
+    await module.close();
+  });
+
+  it('refuses a driver cancelling a pending request', async () => {
+    const state = setup({ updatedStatus: RequestStatus.CANCELLED });
+    const { service, module } = await state.createService();
+
+    await expect(
+      service.cancelRequest(
+        { role: 'driver', userId: state.actorId },
+        state.requestId,
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({
+        code: 'INVALID_STATUS_TRANSITION',
+      }),
+    });
+    expect(state.requestModel.findOneAndUpdate).not.toHaveBeenCalled();
+    await module.close();
+  });
+
+  it('rejects cancels by the wrong shipper or driver with 403', async () => {
+    const state = setup({ updatedStatus: RequestStatus.CANCELLED });
+    const { service, module } = await state.createService();
+    const stranger = new Types.ObjectId().toString();
+
+    await expect(
+      service.cancelRequest({ role: 'shipper', userId: stranger }, state.requestId),
+    ).rejects.toMatchObject({
+      status: 403,
+      response: expect.objectContaining({ code: 'LOAD_NOT_YOURS' }),
+    });
+    await expect(
+      service.cancelRequest({ role: 'driver', userId: stranger }, state.requestId),
+    ).rejects.toMatchObject({
+      status: 403,
+      response: expect.objectContaining({ code: 'FORBIDDEN' }),
+    });
+    await module.close();
+  });
+
+  it('rejects cancelling a delivered or rejected request', async () => {
+    for (const requestStatus of [
+      RequestStatus.DELIVERED,
+      RequestStatus.REJECTED,
+    ]) {
+      const state = setup({ requestStatus });
+      const { service, module } = await state.createService();
+
+      await expect(
+        service.cancelRequest(
+          { role: 'admin', userId: new Types.ObjectId().toString() },
+          state.requestId,
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({
+          code: 'INVALID_STATUS_TRANSITION',
+        }),
+      });
+      await module.close();
+    }
+  });
+
+  it('loses the race to a concurrent accept or deliver with a guarded 409', async () => {
+    for (const requestStatus of [
+      RequestStatus.PENDING,
+      RequestStatus.ACCEPTED,
+    ]) {
+      const state = setup({
+        requestStatus,
+        updatedStatus: RequestStatus.CANCELLED,
+      });
+      // Another writer already moved the request: the guarded update matches nothing.
+      state.requestModel.findOneAndUpdate.mockReturnValue(query(null));
+      const { service, module } = await state.createService();
+
+      await expect(
+        service.cancelRequest(
+          {
+            role: requestStatus === RequestStatus.PENDING ? 'shipper' : 'admin',
+            userId:
+              requestStatus === RequestStatus.PENDING
+                ? state.shipperId
+                : new Types.ObjectId().toString(),
+          },
+          state.requestId,
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({
+          code: 'INVALID_STATUS_TRANSITION',
+        }),
+      });
+      expect(state.loadModel.updateOne).not.toHaveBeenCalled();
+      await module.close();
+    }
+  });
+
+  it('shows admin viewers both phones but never the delivery code', async () => {
+    const state = setup({
+      requestStatus: RequestStatus.ACCEPTED,
+      deliveryCode: '048213',
+    });
+    const { service, module } = await state.createService();
+
+    const [view] = await service.adminSerialize([state.request]);
+
+    expect(view!.driver.phone).toBe('+963900000001');
+    expect(view!.shipper.phone).toBe('+963900000002');
+    expect(view!.deliveryCode).toBeNull();
+    await module.close();
+  });
+
+  it('shows admin viewers phones even on pending requests', async () => {
+    const state = setup({ requestStatus: RequestStatus.PENDING });
+    const { service, module } = await state.createService();
+
+    const [view] = await service.adminSerialize([state.request]);
+
+    expect(view!.driver.phone).toBe('+963900000001');
+    expect(view!.shipper.phone).toBe('+963900000002');
     await module.close();
   });
 

@@ -8,7 +8,7 @@ import { Load, type LoadDocument } from '../database/schemas/load.schema.js';
 import { TransportRequest } from '../database/schemas/request.schema.js';
 import { Trip, type TripDocument } from '../database/schemas/trip.schema.js';
 import { Truck } from '../database/schemas/truck.schema.js';
-import { User } from '../users/schemas/user.schema.js';
+import { User, UserRole } from '../users/schemas/user.schema.js';
 import { LoadsService } from './loads.service.js';
 
 function query<T>(value: T) {
@@ -16,9 +16,11 @@ function query<T>(value: T) {
     exec: vi.fn().mockResolvedValue(value),
     select: vi.fn(),
     sort: vi.fn(),
+    session: vi.fn(),
   };
   result.select.mockReturnValue(result);
   result.sort.mockReturnValue(result);
+  result.session.mockReturnValue(result);
   return result;
 }
 
@@ -148,4 +150,181 @@ describe('LoadsService matching', () => {
     expect(matches[0]?.trip.driver).toMatchObject({ phone: null });
     await module.close();
   });
+});
+
+describe('LoadsService.cancelLoad', () => {
+  const ownerId = new Types.ObjectId();
+  const loadId = new Types.ObjectId();
+
+  function loadDoc(overrides: Record<string, unknown> = {}) {
+    const status = (overrides.status as LoadStatus) ?? LoadStatus.OPEN;
+    return {
+      _id: loadId,
+      ownerId,
+      pickupCityId: new Types.ObjectId(),
+      dropoffCityId: new Types.ObjectId(),
+      status,
+      activeRequestId: null,
+      toJSON() {
+        return {
+          id: loadId.toString(),
+          status,
+          productType: 'tomatoes',
+          weightKg: 100,
+          pickupCityId: new Types.ObjectId().toString(),
+          dropoffCityId: new Types.ObjectId().toString(),
+        };
+      },
+      ...overrides,
+    };
+  }
+
+  async function createService(loadsModel: {
+    findById: ReturnType<typeof vi.fn>;
+    updateOne: ReturnType<typeof vi.fn>;
+  }) {
+    const module = await Test.createTestingModule({
+      providers: [
+        LoadsService,
+        { provide: getModelToken(Load.name), useValue: loadsModel },
+        {
+          provide: getModelToken(City.name),
+          useValue: { find: vi.fn().mockReturnValue(query([])) },
+        },
+        { provide: getModelToken(Trip.name), useValue: {} },
+        { provide: getModelToken(TransportRequest.name), useValue: {} },
+        {
+          provide: getModelToken(User.name),
+          useValue: { find: vi.fn().mockReturnValue(query([])) },
+        },
+        { provide: getModelToken(Truck.name), useValue: {} },
+      ],
+    }).compile();
+    return module.get(LoadsService);
+  }
+
+  it('cancels an open load with a guarded update', async () => {
+    const open = loadDoc();
+    const cancelled = loadDoc({ status: LoadStatus.CANCELLED });
+    const loadsModel = {
+      findById: vi
+        .fn()
+        .mockReturnValueOnce(query(open))
+        .mockReturnValue(query(cancelled)),
+      updateOne: vi.fn().mockReturnValue({
+        exec: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+      }),
+    };
+    const service = await createService(loadsModel);
+
+    const result = await service.cancelLoad(loadId.toString(), {
+      id: ownerId.toString(),
+      role: UserRole.SHIPPER,
+    });
+
+    expect(loadsModel.updateOne).toHaveBeenCalledWith(
+      {
+        _id: loadId,
+        status: LoadStatus.OPEN,
+        activeRequestId: null,
+      },
+      { $set: { status: LoadStatus.CANCELLED } },
+    );
+    expect(result.status).toBe(LoadStatus.CANCELLED);
+  });
+
+  it('returns LOAD_NOT_FOUND for a missing load', async () => {
+    const service = await createService({
+      findById: vi.fn().mockReturnValue(query(null)),
+      updateOne: vi.fn(),
+    });
+
+    await expect(
+      service.cancelLoad(loadId.toString(), {
+        id: ownerId.toString(),
+        role: UserRole.SHIPPER,
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'LOAD_NOT_FOUND' }),
+    });
+  });
+
+  it('returns LOAD_NOT_YOURS for another shipper', async () => {
+    const service = await createService({
+      findById: vi.fn().mockReturnValue(query(loadDoc())),
+      updateOne: vi.fn(),
+    });
+
+    await expect(
+      service.cancelLoad(loadId.toString(), {
+        id: new Types.ObjectId().toString(),
+        role: UserRole.SHIPPER,
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'LOAD_NOT_YOURS' }),
+    });
+  });
+
+  it('lets an admin cancel another user\'s load', async () => {
+    const cancelled = loadDoc({ status: LoadStatus.CANCELLED });
+    const loadsModel = {
+      findById: vi
+        .fn()
+        .mockReturnValueOnce(query(loadDoc()))
+        .mockReturnValue(query(cancelled)),
+      updateOne: vi.fn().mockReturnValue({
+        exec: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+      }),
+    };
+    const service = await createService(loadsModel);
+
+    const result = await service.cancelLoad(loadId.toString(), {
+      id: new Types.ObjectId().toString(),
+      role: UserRole.ADMIN,
+    });
+
+    expect(result.status).toBe(LoadStatus.CANCELLED);
+  });
+
+  it('returns LOAD_HAS_ACTIVE_REQUEST when the load is open with an active request', async () => {
+    const withRequest = loadDoc({ activeRequestId: new Types.ObjectId() });
+    const service = await createService({
+      findById: vi.fn().mockReturnValue(query(withRequest)),
+      updateOne: vi.fn().mockReturnValue({
+        exec: vi.fn().mockResolvedValue({ modifiedCount: 0 }),
+      }),
+    });
+
+    await expect(
+      service.cancelLoad(loadId.toString(), {
+        id: ownerId.toString(),
+        role: UserRole.SHIPPER,
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'LOAD_HAS_ACTIVE_REQUEST' }),
+    });
+  });
+
+  it.each([LoadStatus.MATCHED, LoadStatus.DELIVERED, LoadStatus.CANCELLED])(
+    'returns INVALID_STATUS_TRANSITION for a %s load',
+    async (status) => {
+      const service = await createService({
+        findById: vi.fn().mockReturnValue(query(loadDoc({ status }))),
+        updateOne: vi.fn().mockReturnValue({
+          exec: vi.fn().mockResolvedValue({ modifiedCount: 0 }),
+        }),
+      });
+
+      await expect(
+        service.cancelLoad(loadId.toString(), {
+          id: ownerId.toString(),
+          role: UserRole.SHIPPER,
+        }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          code: 'INVALID_STATUS_TRANSITION',
+        }),
+      });
+    },
+  );
 });

@@ -200,6 +200,61 @@ describe('AuthService', () => {
     await module.close();
   });
 
+  it('rejects login for a disabled account with ACCOUNT_DISABLED', async () => {
+    const { authService, module, usersModel, user } = await createService();
+    usersModel.findOne.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue({ ...user, isActive: false }),
+    });
+
+    await expect(
+      authService.login({ email, password }),
+    ).rejects.toMatchObject({
+      status: 403,
+      response: expect.objectContaining({ code: 'ACCOUNT_DISABLED' }),
+    });
+    await module.close();
+  });
+
+  it('still rejects a wrong password for a disabled account with 401', async () => {
+    const { authService, module, usersModel, user } = await createService();
+    usersModel.findOne.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue({ ...user, isActive: false }),
+    });
+
+    await expect(
+      authService.login({ email, password: 'wrong-password' }),
+    ).rejects.toThrow('Invalid email or password');
+    await module.close();
+  });
+
+  it('rejects refresh for a disabled account with ACCOUNT_DISABLED', async () => {
+    const { authService, module, usersModel, user } = await createService();
+    const tokens = await authService.login({ email, password });
+    usersModel.findById.mockReturnValue({
+      exec: vi.fn().mockResolvedValue({ ...user, isActive: false }),
+    });
+
+    await expect(
+      authService.refresh(tokens.refreshToken),
+    ).rejects.toMatchObject({
+      status: 403,
+      response: expect.objectContaining({ code: 'ACCOUNT_DISABLED' }),
+    });
+    await module.close();
+  });
+
+  it('treats a missing isActive field as active', async () => {
+    const { authService, module, user } = await createService();
+    // The fixture user has no isActive property at all (legacy document).
+    expect(user).not.toHaveProperty('isActive');
+    await expect(
+      authService.login({ email, password }),
+    ).resolves.toMatchObject({ tokenType: 'Bearer' });
+    await module.close();
+  });
+
   it('returns the signed-in user profile without password data', async () => {
     const { authService, module, user } = await createService();
 

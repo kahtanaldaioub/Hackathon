@@ -8,5 +8,7 @@ import { StatsService } from './stats.service.js';
   imports: [AuthModule],
   controllers: [StatsController],
   providers: [StatsService],
+  // AdminModule embeds corridor() inside GET /admin/overview.
+  exports: [StatsService],
 })
 export class StatsModule {}

@@ -74,6 +74,23 @@ describe('computeSegments', () => {
 
     expect(segments.every((s) => s.remainingKg === 1500)).toBe(true);
   });
+
+  it('frees the reserved kg on every segment once the request is cancelled', () => {
+    const reservation = {
+      pickupOrder: 0,
+      dropoffOrder: 3,
+      weightKg: 700,
+    };
+    const before = computeSegments(capacityKg, stopCount, [
+      { ...reservation, status: RequestStatus.ACCEPTED },
+    ]);
+    const after = computeSegments(capacityKg, stopCount, [
+      { ...reservation, status: RequestStatus.CANCELLED },
+    ]);
+
+    expect(before.every((s) => s.remainingKg === 800)).toBe(true);
+    expect(after.every((s) => s.remainingKg === capacityKg)).toBe(true);
+  });
 });
 
 describe('remainingCapacityBetween', () => {

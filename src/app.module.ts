@@ -11,6 +11,7 @@ import databaseConfig from './config/database.config.js';
 import jwtConfig from './config/jwt.config.js';
 import observeConfig from './config/observe.config.js';
 import { CommonModule } from './common/common.module.js';
+import { IdempotencyModule } from './common/idempotency/idempotency.module.js';
 import { UsersModule } from './users/users.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { HealthModule } from './health/health.module.js';
@@ -25,6 +26,7 @@ import { StatsModule } from './stats/stats.module.js';
 // Qahtan (shipper side)
 import { LoadsModule } from './loads/loads.module.js';
 import { RequestsModule } from './requests/requests.module.js';
+import { AdminModule } from './admin/admin.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -53,6 +55,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     // Runs @Cron jobs (e.g. RequestsModule's StaleRequestsJob).
     ScheduleModule.forRoot(),
     CommonModule,
+    IdempotencyModule,
     HealthModule,
     UsersModule,
     AuthModule,
@@ -65,6 +68,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     StatsModule,
     LoadsModule,
     RequestsModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [AppService],
