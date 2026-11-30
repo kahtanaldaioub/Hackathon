@@ -82,10 +82,19 @@ export class RequestsController {
   }
 
   @Post(':id/cancel')
-  @Roles(UserRole.SHIPPER)
+  @Roles(UserRole.SHIPPER, UserRole.DRIVER)
   @HttpCode(HttpStatus.OK)
-  cancel(@CurrentUser('sub') userId: string, @Param('id') id: string) {
-    return this.requestsService.cancel(userId, id);
+  cancel(@CurrentUser() user: AccessTokenPayload, @Param('id') id: string) {
+    return this.requestsService.cancelRequest(
+      {
+        role:
+          user.role === UserRole.DRIVER
+            ? ('driver' as const)
+            : ('shipper' as const),
+        userId: user.sub,
+      },
+      id,
+    );
   }
 
   @Post(':id/deliver')

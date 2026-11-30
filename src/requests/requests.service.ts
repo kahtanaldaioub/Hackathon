@@ -197,13 +197,36 @@ export class RequestsService {
     return this.transition(driverId, id, UserRole.DRIVER, status);
   }
 
-  cancel(shipperId: string, id: string): Promise<RequestResponse> {
-    return this.transition(
-      shipperId,
-      id,
-      UserRole.SHIPPER,
-      RequestStatus.CANCELLED,
-    );
+  /**
+   * Cancel a request (contract 5.6 and 5.11). Shipper: `pending`, or
+   * `accepted` while the trip is still scheduled. Driver on the trip:
+   * `accepted` while scheduled. Admin: `pending` or `accepted` on any trip.
+   * Exported through RequestsModule so the admin module reuses it.
+   */
+  async cancelRequest(
+    actor: { role: 'shipper' | 'driver' | 'admin'; userId: string },
+    id: string,
+  ): Promise<RequestResponse> {
+    const requestId = toObjectId(id);
+    const session = await this.requests.db.startSession();
+    try {
+      let response: RequestResponse | undefined;
+      await session.withTransaction(async () => {
+        response = await this.cancelRequestInTransaction(
+          session,
+          actor,
+          requestId,
+        );
+      });
+      if (!response) {
+        throw new InternalServerErrorException(
+          'Request cancellation completed without a response',
+        );
+      }
+      return response;
+    } finally {
+      await session.endSession();
+    }
   }
 
   async deliver(
@@ -394,6 +417,149 @@ export class RequestsService {
       updatedRequest,
       responseTrip,
       actorRole,
+      session,
+    );
+  }
+
+  private async cancelRequestInTransaction(
+    session: ClientSession,
+    actor: { role: 'shipper' | 'driver' | 'admin'; userId: string },
+    requestId: Types.ObjectId,
+  ): Promise<RequestResponse> {
+    const request = await this.requests
+      .findById(requestId)
+      .session(session)
+      .exec();
+    if (!request) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.REQUEST_NOT_FOUND,
+        'Request not found',
+      );
+    }
+
+    const actorId = new Types.ObjectId(actor.userId);
+    if (actor.role === UserRole.DRIVER) {
+      if (!request.driverId.equals(actorId)) {
+        throw businessError(
+          HttpStatus.FORBIDDEN,
+          ErrorCode.FORBIDDEN,
+          'You are not the driver assigned to this request',
+        );
+      }
+    } else if (actor.role === UserRole.SHIPPER) {
+      if (!request.shipperId.equals(actorId)) {
+        throw businessError(
+          HttpStatus.FORBIDDEN,
+          ErrorCode.LOAD_NOT_YOURS,
+          'Request does not belong to you',
+        );
+      }
+    }
+
+    const load = await this.loads
+      .findById(request.loadId)
+      .session(session)
+      .exec();
+    if (!load) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.LOAD_NOT_FOUND,
+        'Load not found',
+      );
+    }
+    if (load.activeRequestId?.toString() !== request._id.toString()) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        'Request is no longer active on its load',
+      );
+    }
+
+    let expectedStatus: RequestStatus;
+    if (request.status === RequestStatus.PENDING) {
+      if (actor.role === UserRole.DRIVER) {
+        throw businessError(
+          HttpStatus.CONFLICT,
+          ErrorCode.INVALID_STATUS_TRANSITION,
+          'Drivers can only cancel accepted requests',
+        );
+      }
+      expectedStatus = RequestStatus.PENDING;
+    } else if (request.status === RequestStatus.ACCEPTED) {
+      if (actor.role !== UserRole.ADMIN) {
+        // The lock only matches a scheduled trip whose departure is ahead,
+        // so a shipper or driver can't cancel once the trip has left.
+        await this.lockTripForAccept(request.tripId, session);
+      }
+      expectedStatus = RequestStatus.ACCEPTED;
+    } else {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        `A ${request.status} request cannot be cancelled`,
+      );
+    }
+
+    const updatedRequest = await this.requests
+      .findOneAndUpdate(
+        { _id: request._id, status: expectedStatus },
+        {
+          $set: {
+            status: RequestStatus.CANCELLED,
+            cancelledBy: actor.role,
+            cancelledAt: new Date(),
+            deliveryCode: null,
+            deliveryAttempts: 0,
+            deliveryAttemptsWindowStart: null,
+          },
+        },
+        { new: true, session },
+      )
+      .select('+deliveryCode')
+      .exec();
+    if (!updatedRequest) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        `Request is no longer ${expectedStatus}`,
+      );
+    }
+
+    const loadResult = await this.loads
+      .updateOne(
+        { _id: load._id, activeRequestId: request._id },
+        {
+          $set: { status: LoadStatus.OPEN, activeRequestId: null },
+        },
+        { session },
+      )
+      .exec();
+    if (loadResult.modifiedCount !== 1) {
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        'Request is no longer active on its load',
+      );
+    }
+
+    const trip = await this.trips
+      .findById(request.tripId)
+      .session(session)
+      .exec();
+    if (!trip) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.TRIP_NOT_FOUND,
+        'Trip not found',
+      );
+    }
+    // A cancelled request hides phones and the delivery code for everyone,
+    // so serializing it as the shipper view is correct for all actors.
+    return this.serializeRequest(
+      updatedRequest,
+      trip,
+      UserRole.SHIPPER,
       session,
     );
   }

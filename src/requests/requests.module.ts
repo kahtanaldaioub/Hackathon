@@ -6,5 +6,7 @@ import { StaleRequestsJob } from './stale-requests.job.js';
 @Module({
   controllers: [RequestsController],
   providers: [RequestsService, StaleRequestsJob],
+  // AdminModule reuses cancelRequest (and the other actions) without copying logic.
+  exports: [RequestsService],
 })
 export class RequestsModule {}
