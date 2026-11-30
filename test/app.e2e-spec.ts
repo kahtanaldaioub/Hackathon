@@ -19,9 +19,11 @@ import { hashPassword } from './../src/auth/password-hasher.js';
 import { TransportRequest } from './../src/database/schemas/request.schema.js';
 import { Trip } from './../src/database/schemas/trip.schema.js';
 import { Truck } from './../src/database/schemas/truck.schema.js';
+import { AdminService } from './../src/admin/admin.service.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
+  let adminServiceStub: Record<string, ReturnType<typeof vi.fn>>;
   const cities = [
     { id: 'c0', name: 'اللاذقية', nameEn: 'Latakia', corridorOrder: 0 },
     { id: 'c1', name: 'جبلة', nameEn: 'Jableh', corridorOrder: 1 },
@@ -60,7 +62,9 @@ describe('AppController (e2e)', () => {
       },
       close: vi.fn().mockResolvedValue(undefined),
     };
-    const authSessionModel = {};
+    const authSessionModel = {
+      create: vi.fn().mockResolvedValue({}),
+    };
     const cityModel = {
       deleteMany: vi.fn().mockReturnValue({
         exec: vi.fn().mockResolvedValue({ deletedCount: 0 }),
@@ -102,6 +106,58 @@ describe('AppController (e2e)', () => {
       findOneAndUpdate: vi.fn(),
       deleteOne: vi.fn(),
     };
+    // AdminService's internals are unit-tested; here it is stubbed so the
+    // e2e journey exercises routing, guards, DTO validation and the
+    // audit-log contract shape end to end.
+    const adminAuditLog: Record<string, unknown>[] = [];
+    adminServiceStub = {
+      overview: vi.fn().mockResolvedValue({ users: {}, stuck: {} }),
+      listUsers: vi.fn().mockResolvedValue({ items: [], page: 1, limit: 20, total: 0 }),
+      getUser: vi.fn(),
+      setUserActive: vi.fn(),
+      listTrips: vi.fn().mockResolvedValue({ items: [], page: 1, limit: 20, total: 0 }),
+      getTrip: vi.fn(),
+      updateTripStatus: vi.fn(),
+      listLoads: vi.fn().mockResolvedValue({ items: [], page: 1, limit: 20, total: 0 }),
+      getLoad: vi.fn(),
+      cancelLoad: vi.fn(),
+      listRequests: vi.fn().mockResolvedValue({ items: [], page: 1, limit: 20, total: 0 }),
+      getRequest: vi.fn(),
+      cancelRequest: vi.fn(
+        async (
+          admin: { id: string },
+          id: string,
+          reason: string,
+        ) => {
+          adminAuditLog.push({
+            action: 'REQUEST_CANCEL',
+            adminId: admin.id,
+            targetType: 'request',
+            targetId: id,
+            reason,
+            createdAt: new Date(),
+          });
+          return { id, status: 'cancelled' };
+        },
+      ),
+      resetDeliveryAttempts: vi.fn(),
+      listRatings: vi.fn().mockResolvedValue({ items: [], page: 1, limit: 20, total: 0 }),
+      deleteRating: vi.fn(),
+      listAuditLog: vi.fn(
+        async (query: { action?: string; adminId?: string }) => ({
+          items: adminAuditLog.filter(
+            (entry) =>
+              (query.action === undefined ||
+                entry.action === query.action) &&
+              (query.adminId === undefined ||
+                entry.adminId === query.adminId),
+          ),
+          page: 1,
+          limit: 20,
+          total: adminAuditLog.length,
+        }),
+      ),
+    };
     for (const name of [
       Truck.name,
       Trip.name,
@@ -114,6 +170,9 @@ describe('AppController (e2e)', () => {
     moduleBuilder
       .overrideProvider(getModelToken(IdempotencyKey.name))
       .useValue(idempotencyModel);
+    moduleBuilder
+      .overrideProvider(AdminService)
+      .useValue(adminServiceStub);
     moduleBuilder
       .overrideProvider(getModelToken(Load.name))
       .useValue(loadModel);
@@ -170,7 +229,18 @@ describe('AppController (e2e)', () => {
       .expect(200);
     expect(json.body.openapi).toEqual(expect.any(String));
     expect(Object.keys(json.body.paths)).toEqual(
-      expect.arrayContaining(['/api/requests', '/api/trips', '/api/cities']),
+      expect.arrayContaining([
+        '/api/requests',
+        '/api/trips',
+        '/api/cities',
+        '/api/admin/overview',
+        '/api/admin/users',
+        '/api/admin/trips',
+        '/api/admin/loads',
+        '/api/admin/requests',
+        '/api/admin/ratings',
+        '/api/admin/audit-log',
+      ]),
     );
     expect(json.body.components.securitySchemes.bearer).toMatchObject({
       type: 'http',
@@ -582,6 +652,161 @@ describe('AppController (e2e)', () => {
         .send(body)
         .expect(400);
     }
+  });
+
+  // --- Admin journey + disabled account (contract 5.11, 1.1) --------------
+
+  it('admin journey: login, overview, cancel a stuck request, audit log', async () => {
+    const adminId = new Types.ObjectId();
+    const email = 'admin@demo.test';
+    const password = 'demo admin password';
+    const userModel = app.get<{
+      findOne: ReturnType<typeof vi.fn>;
+      findById: ReturnType<typeof vi.fn>;
+    }>(getModelToken(User.name));
+    const adminDoc = {
+      _id: adminId,
+      email,
+      passwordHash: await hashPassword(password),
+      role: UserRole.ADMIN,
+      name: 'Admin',
+      isActive: true,
+    };
+    const chain = (doc: unknown) => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue(doc),
+    });
+    userModel.findOne.mockImplementation(() => chain(adminDoc));
+    userModel.findById.mockImplementation(() => chain(adminDoc));
+
+    // 1. Sign in as the admin.
+    const login = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email, password })
+      .expect(200);
+    expect(login.body.user.role).toBe('admin');
+    const token = login.body.accessToken as string;
+    const auth = { Authorization: `Bearer ${token}` };
+
+    // 2. Dashboard home.
+    const overview = await request(app.getHttpServer())
+      .get('/api/admin/overview')
+      .set(auth)
+      .expect(200);
+    expect(overview.body.stuck).toBeDefined();
+
+    // 3. Find the stuck (locked) request.
+    const stuckRequestId = new Types.ObjectId().toString();
+    adminServiceStub.listRequests.mockResolvedValue({
+      items: [
+        {
+          id: stuckRequestId,
+          status: 'accepted',
+          loadId: new Types.ObjectId().toString(),
+          tripId: new Types.ObjectId().toString(),
+        },
+      ],
+      page: 1,
+      limit: 20,
+      total: 1,
+    });
+    const requests = await request(app.getHttpServer())
+      .get('/api/admin/requests?locked=true')
+      .set(auth)
+      .expect(200);
+    expect(requests.body.items[0].id).toBe(stuckRequestId);
+
+    // 4. Cancel it with a reason.
+    const reason = 'Trip never departed; cancelling the stuck request';
+    await request(app.getHttpServer())
+      .post(`/api/admin/requests/${stuckRequestId}/cancel`)
+      .set(auth)
+      .send({ reason })
+      .expect(200);
+    expect(adminServiceStub.cancelRequest).toHaveBeenCalledWith(
+      { id: adminId.toString(), email: 'admin@demo.test' },
+      stuckRequestId,
+      reason,
+    );
+
+    // 5. The audit log shows the action.
+    const audit = await request(app.getHttpServer())
+      .get('/api/admin/audit-log?action=REQUEST_CANCEL')
+      .set(auth)
+      .expect(200);
+    expect(audit.body.items).toHaveLength(1);
+    expect(audit.body.items[0]).toMatchObject({
+      action: 'REQUEST_CANCEL',
+      adminId: adminId.toString(),
+      targetId: stuckRequestId,
+      reason,
+    });
+  });
+
+  it('disabled account: tokens die on every endpoint after disable', async () => {
+    const userId = new Types.ObjectId();
+    const email = 'shipper@demo.test';
+    const password = 'demo user password';
+    const userModel = app.get<{
+      findOne: ReturnType<typeof vi.fn>;
+      findById: ReturnType<typeof vi.fn>;
+    }>(getModelToken(User.name));
+    const userDoc = {
+      _id: userId,
+      email,
+      passwordHash: await hashPassword(password),
+      role: UserRole.SHIPPER,
+      name: 'Shipper',
+      phone: '+963900000009',
+      isActive: true,
+      ratingAvg: null,
+      ratingCount: 0,
+    };
+    const chain = (doc: unknown) => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockReturnThis(),
+      exec: vi.fn().mockResolvedValue(doc),
+    });
+    userModel.findOne.mockImplementation(() => chain(userDoc));
+    userModel.findById.mockImplementation(() => chain(userDoc));
+
+    // Works while active. (No authenticated call before the disable: the
+    // guard's isActive cache would then serve the stale `true` for ~30 s —
+    // the documented single-instance delay.)
+    const login = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email, password })
+      .expect(200);
+    const { accessToken, refreshToken } = login.body;
+
+    // Admin disables the account.
+    userDoc.isActive = false;
+
+    await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .expect(403)
+      .expect((res) => expect(res.body.code).toBe('ACCOUNT_DISABLED'));
+    await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email, password })
+      .expect(403)
+      .expect((res) => expect(res.body.code).toBe('ACCOUNT_DISABLED'));
+    // The refresh token issued before the disable cannot mint new tokens.
+    await request(app.getHttpServer())
+      .post('/api/auth/refresh')
+      .send({ refreshToken })
+      .expect(403)
+      .expect((res) => expect(res.body.code).toBe('ACCOUNT_DISABLED'));
+
+    // Re-enabling restores login immediately (the isActive cache only
+    // delays the guard path, not the login check on the user document).
+    userDoc.isActive = true;
+    await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email, password })
+      .expect(200);
   });
 
   // --- Idempotency-Key (contract 1, 5.5) ---------------------------------

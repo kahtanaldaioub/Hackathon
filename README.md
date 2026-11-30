@@ -85,7 +85,10 @@ src/
 | الطلبات | `POST /requests`، `GET /requests/mine`، `GET /requests/incoming`، `GET /requests/:id`، `PATCH /requests/:id`، `POST /requests/:id/cancel`، `POST /requests/:id/deliver` | حسب الدور |
 | التقييم | `POST /requests/:id/rating` | الطرفين بعد التسليم |
 | الإحصائيات | `GET /stats/corridor` | أي مستخدم مسجّل |
-| النظام | `GET /health`، `/users/*` (للأدمن) | |
+| الإدارة | `GET /admin/overview`، `GET /admin/users[/:id]`، `PATCH /admin/users/:id/active`، `GET /admin/trips[/:id]`، `PATCH /admin/trips/:id/status`، `GET /admin/loads[/:id]`، `POST /admin/loads/:id/cancel`، `GET /admin/requests[/:id]`، `POST /admin/requests/:id/cancel`، `POST /admin/requests/:id/reset-delivery-attempts`، `GET /admin/ratings`، `DELETE /admin/ratings/:id`، `GET /admin/audit-log` | أدمن بس |
+| النظام | `GET /health`، `/users/*` | |
+
+**`Idempotency-Key`** (اختياري على `POST /loads` و`POST /requests`، من 8 لـ 64 حرف): نفس المفتاح ونفس الجسم خلال 24 ساعة بيرجّع نفس الرد الأصلي بدون ما ينعمل شي جديد، ونفس المفتاح بجسم مختلف `409 IDEMPOTENCY_KEY_REUSED`. الفرونت بيبعت مفتاح جديد مع كل Submit، وبنفس المفتاح عند إعادة المحاولة بعد `408` أو انقطاع الشبكة.
 
 ---
 
@@ -93,7 +96,9 @@ src/
 
 | المجموعة | أهم الحقول | ملاحظة |
 | --- | --- | --- |
-| `users` | email، passwordHash، role، name، phone، ratingAvg، ratingCount | كلمة السر ما بتطلع بأي رد |
+| `users` | email، passwordHash، role، name، phone، isActive، ratingAvg، ratingCount | كلمة السر ما بتطلع بأي رد. `isActive=false` بيوقف الحساب |
+| `auditlogs` | adminId، action، targetType/Id، reason، createdAt | قيد لكل إجراء إداري، بينكتب بنفس الـ transaction |
+| `idempotencykeys` | userId+key (فريد)، requestHash، state، statusCode، responseBody | بينتهي بعد 24 ساعة (TTL) |
 | `cities` | name، nameEn، corridorOrder | بتتزامن مع الممر كل ما يشتغل السيرفر |
 | `trucks` | driverId، type، capacityKg، plateNumber | |
 | `trips` | driverId، truckId، capacityKg، pricePerKg، **stops[]**، status، returnOfTripId | المحطات **جوّا** الرحلة |
@@ -152,6 +157,8 @@ src/
 | المدخلات | `ValidationPipe` مع `whitelist` و`forbidNonWhitelisted`: أي حقل زيادة بينرفض، وكل الأنواع والأطوال والـ IDs بتتحقق. هاد كمان بيمنع حقن استعلامات MongoDB |
 | الخصوصية | رقم التلفون ما بيبين إلا بعد قبول الطلب. كود التسليم لصاحب الحمولة بس، والسواق ما بيشوفه أبداً |
 | كود التسليم | 6 أرقام عشوائية. 5 محاولات غلط كل 15 دقيقة وبعدها `429`، ومقارنة بوقت ثابت |
+| تعطيل الحسابات | `isActive=false` بيمنع login وrefresh وكل الطلبات الموثّقة (`403 ACCOUNT_DISABLED`). الكاش بالذاكرة 30 ثانية، وعند التعطيل بينمسح فوراً (`invalidate`) |
+| Idempotency | حجز المفتاح بينعمل قبل الـ handler، والرد بينخزّن بعده. فشل الـ handler بيمسح الحجز فيقدر المستخدم يعيد. إذا أول طلب أخد `408` بس لسا شغّال، إعادة المحاولة بتنتظر اكتماله (~9 ثواني) وبترجّع نفس الرد |
 | حد الطلبات | 100 طلب بالدقيقة لكل IP. تسجيل الدخول والتسجيل 5 بالدقيقة، والـ refresh 20 |
 | Helmet | هيدرات أمان على كل رد (ضد clickjacking و MIME sniffing وغيرها) |
 | CORS | المتصفح بيسمح بس لموقع الفرونت (`CORS_ORIGINS`) |
@@ -213,6 +220,10 @@ src/
 | طلبات كتير (حد الطلبات) | `429` |
 | تقييم قبل التسليم، أو تقييم مرتين | `409 NOT_DELIVERED` أو `ALREADY_RATED` |
 | إحصائيات قبل أي تسليم | الأرقام بترجع `null` بدل أرقام مخترعة |
+| حساب معطّل | `403 ACCOUNT_DISABLED` على login وrefresh وأي طلب موثّق |
+| `Idempotency-Key` بجسم مختلف | `409 IDEMPOTENCY_KEY_REUSED` |
+| الطلب أخد `408` والـ handler لسا شغّال | `408 REQUEST_TIMEOUT`، وإعادة المحاولة بنفس المفتاح بترجّع الرد الأصلي |
+| الأدمن بيشوف خصوصية | التليفونين ظاهرين عالتنسيق، بس `deliveryCode` دايماً `null` |
 
 ---
 
@@ -229,7 +240,7 @@ src/
 
 ## 11. الاختبارات
 
-- **59 اختبار unit** و**10 اختبارات e2e**، كلها ناجحة. والـ lint والـ build وفحص الأنواع الكامل (`tsc`) نظاف.
+- **188 اختبار unit** و**31 اختبار e2e**، كلها ناجحة. والـ lint والـ build وفحص الأنواع الكامل (`tsc`) نظاف.
 - **شو بيغطّوا:**
   - حساب السعة بكل الحالات؛
   - المطابقة؛
@@ -238,8 +249,11 @@ src/
   - قواعد المحطات ورحلة العودة وتغيير الحالة؛
   - التقييمات؛
   - حسابات الإحصائيات؛
-  - تسجيل الدخول وتدوير التوكن.
-- **الـ e2e بيشغّل التطبيق كامل** وبيتأكد من: CORS، والهيدرات، وحد تسجيل الدخول، والصلاحيات، ورفض الحقول الزيادة.
+  - تسجيل الدخول وتدوير التوكن؛
+  - تعطيل الحسابات؛
+  - كل نقاط `/admin/*` (القوائم والفلترة والخصوصية والإجراءات)، وسجل التدقيق؛
+  - `Idempotency-Key`: الإعادة، التعارض، التزامن، وفشل الـ handler.
+- **الـ e2e بيشغّل التطبيق كامل** وبيتأكد من: CORS، والهيدرات، وحد تسجيل الدخول، والصلاحيات، ورفض الحقول الزيادة، ورحلة أدمن كاملة (login → overview → إلغاء طلب عالق → audit log)، وسيناريو تعطيل الحساب.
 - **الـ e2e كشف مشكلة حقيقية:** التطبيق ما كان يشتغل بسبب modules ما بتستورد `AuthModule`. انحلّت بجعله global.
 
 ```powershell
@@ -279,6 +293,8 @@ npm run start:dev
 | `BASELINE_COST_PER_KG` | | الكلفة التقليدية للكيلو (افتراضياً 250) |
 | `NODE_ENV` | | `production` على سيرفر العرض |
 | `ALLOW_SEED` | | `true` بس إذا بدك تعبّي داتابيز production عن قصد |
+| `REQUEST_TIMEOUT_MS` | | مهلة الرد قبل `408` (افتراضياً 10000) |
+| `SWAGGER_ENABLED` | | `false` بيخفي `/api/docs` |
 | `OBSERVE_APP_KEY` / `OBSERVE_APP_SECRET` | | المراقبة عبر NestJS Observe (`npx @nestjs/observe link`) |
 
 **بيانات الديمو:**
@@ -287,7 +303,7 @@ npm run start:dev
 npm run seed
 ```
 
-⚠️ **الـ seed بيمسح** كل الشاحنات والرحلات والحمولات والطلبات والتقييمات، وبعدين بيعبّي من جديد. الحسابات: `driver1@demo.test`، `driver2@demo.test`، `shipper1@demo.test`، `shipper2@demo.test`، وكلها بكلمة السر `DEMO_USER_PASSWORD`.
+⚠️ **الـ seed بيمسح** كل الشاحنات والرحلات والحمولات والطلبات والتقييمات، وبعدين بيعبّي من جديد. الحسابات: `driver1@demo.test`، `driver2@demo.test`، `shipper1@demo.test`، `shipper2@demo.test` (كلها بكلمة السر `DEMO_USER_PASSWORD`)، و`shipper3@demo.test` **معطّل** لعرض لوحة الأدمن. حساب الأدمن هو `DEFAULT_ADMIN_EMAIL` بكلمة `DEFAULT_ADMIN_PASSWORD`. الـ seed كمان بيحط حالات "عالقة" للوحة الأدمن: رحلة `in_progress` من أكثر من 24 ساعة عليها طلب مقبول بكود تسليم مقفول، حمولة مكررة مفتوحة، حمولة قديمة، وتقييم إضافي يمكن حذفه — كلهم بدون ما يغيّروا أرقام `/stats/corridor`.
 
 ---
 
@@ -300,7 +316,8 @@ npm run seed
 | ما في تتبّع GPS | المحطات فيها أوقات متوقعة | تتبّع مباشر وإشعارات |
 | حد الطلبات بذاكرة السيرفر | سيرفر واحد بالـ MVP | Redis إذا صار في أكتر من سيرفر |
 | كود التسليم محفوظ كنص (مخفي) | بسيط ومحدود المحاولات | تخزينه كـ hash |
-| ما في صفحات (pagination) | الكميات صغيرة بالـ MVP | pagination لما تكبر البيانات |
+| ما في pagination للقوائم العامة | الكميات صغيرة بالـ MVP | pagination لما تكبر البيانات (قوائم الأدمن فيها pagination أصلاً) |
+| كاش `isActive` بالذاكرة (30 ثانية) | سيرفر واحد بالـ MVP والتعطيل بينمسح فوراً عبر `invalidate` | كاش مشترك (Redis) إذا صار في أكتر من سيرفر |
 | ما جرّبنا ضغط عالي حقيقي | المنطق مختبر، والتزامن محمي بالـ transactions | اختبار حمل |
 
 ---
@@ -332,4 +349,16 @@ npm run seed
 حد للطلبات (وأقسى على تسجيل الدخول)، Helmet، CORS لموقعنا بس، تحقق صارم من كل المدخلات، ورسائل أخطاء ما بتكشف تفاصيل داخلية. (القسم 7)
 
 **كيف تأكدتوا إنه الكود شغّال؟**
-69 اختبار آلي، منها e2e بيشغّل التطبيق كامل. والـ e2e كشف فعلاً مشكلة حقيقية وصلّحناها قبل ما توصل للعرض.
+188 اختبار unit و31 e2e، كلها ناجحة (القسم 11). والـ e2e بيشغّل التطبيق كامل، وكشف فعلاً مشكلة حقيقية وصلّحناها قبل ما توصل للعرض.
+
+**كيف بيشتغل تعطيل الحساب؟**
+`PATCH /admin/users/:id/active` بيقلب `isActive` وبيسجّل بالتدقيق، وبينادي `invalidate(userId)` اللي بيمسح كاش الحالة فوراً. الـ JWT ما فيه `isActive`، فالـ guard بيقرأ الحالة من الداتابيز (مع كاش 30 ثانية لسيرفر واحد). التوكن القديم ما بيقدر يعمل شي بعد التعطيل، والـ refresh token كمان betweenا use — كل حدا بياخد `403 ACCOUNT_DISABLED`.
+
+**كيف بتضل إجراءات الأدمن آمنة؟**
+ما في endpoint بيقدر يفرض `delivered` أو `accepted`. إلغاء رحلة أو طلب أو حمولة بيناديلك نفس الدوال (`closeTrip`، `cancelRequest`، `cancelLoad`) بنفس الـ guarded writes والـ transactions وقفل الرحلة — يعني نفس قواعد السعة والحالة بالضبط، بس بصلاحية أدمن. وكل إجراء لازم `reason` (5–300 حرف) وبينكتب قيد `AuditLog` **بنفس الـ transaction**: مستحيل يصير إجراء بدون سجل، أو سجل بدون إجراء.
+
+**ليش ما في زر "تسليم إجباري" للأدمن؟**
+لأن التسليم مربوط بكود يستلمه المستلم فعلياً. فرض `delivered` كان رح يكسر الثقة بالنظام (رحلات "مسلّمة" ما انسلّمت) ويحرر كود never-used. الأدمن بيقدر يلغي الطلب أو يعيد ضبط محاولات الكود (`reset-delivery-attempts`) — وهي الحل الصح للحالات العالقة.
+
+**شو بيصير إذا انبعت نفس الطلب مرتين (إنترنت ضعيف)؟**
+`POST /loads` و`POST /requests` بيقبلوا `Idempotency-Key`. نفس المفتاح ونفس الجسم بيرجّعوا الرد المخزّن بدون إنشاء نسخة تانية؛ جسم مختلف `409`. حتى لو أول طلب أخد `408` والـ handler كمّل شغّال بالخلفية، إعادة المحاولة بتنتظر الرد الأصلي (~9 ثواني) وبترجّعه — ما بينعمل duplicate أبداً.

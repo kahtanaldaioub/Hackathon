@@ -48,6 +48,15 @@ const DEMO_USERS = [
     phone: '+963900000004',
     role: UserRole.SHIPPER,
   },
+  {
+    key: 'shipper3',
+    email: 'shipper3@demo.test',
+    name: 'أم سامر',
+    phone: '+963900000005',
+    role: UserRole.SHIPPER,
+    // Disabled account for the admin demo (contract 5.11, Task: admin).
+    isActive: false,
+  },
 ] as const;
 
 type DemoUserKey = (typeof DEMO_USERS)[number]['key'];
@@ -98,6 +107,7 @@ export class DemoSeeder {
     await this.reset();
     const city = await this.loadCities();
     const user = await this.createUsers(password);
+    await this.ensureAdmin();
 
     // Times are relative to tomorrow 05:00 UTC (08:00 Syria time).
     const base = new Date();
@@ -219,11 +229,148 @@ export class DemoSeeder {
     await matchedLoad.save();
 
     const history = await this.seedHistory(user, city, truck1!, truck2!);
+    const stuck = await this.seedStuckCases(user, city, truck1!);
 
     this.logger.log(
-      `Demo data ready: ${DEMO_USERS.length} users, 2 trucks, 3 upcoming trips, 3 loads, 1 accepted request, ` +
-        `plus ${history.trips} completed trips with ${history.delivered} delivered requests and ${history.ratings} ratings`,
+      `Demo data ready: ${DEMO_USERS.length} users, 2 trucks, 3 upcoming trips, ` +
+        `${stuck.loads} loads, 1 accepted request, ` +
+        `plus ${history.trips} completed trips with ${history.delivered} delivered requests and ${history.ratings} ratings, ` +
+        `and ${stuck.requests} stuck request(s) for the admin demo`,
     );
+  }
+
+  /**
+   * The admin account from DEFAULT_ADMIN_EMAIL. `DefaultAdminSeeder` already
+   * creates it on bootstrap; this is a safety net so `npm run seed` still
+   * leaves a working admin even if the account was deleted by hand.
+   */
+  private async ensureAdmin(): Promise<void> {
+    const email = this.config.get<string>('admin.email')?.trim().toLowerCase();
+    if (!email) {
+      return;
+    }
+    const existing = await this.users.findOne({ email }).exec();
+    if (existing) {
+      return;
+    }
+    const password = this.config.get<string>('admin.password');
+    if (!password) {
+      this.logger.warn(
+        `Admin ${email} does not exist and DEFAULT_ADMIN_PASSWORD is not set; skipping`,
+      );
+      return;
+    }
+    await this.users.create({
+      email,
+      name: 'Admin',
+      role: UserRole.ADMIN,
+      passwordHash: await hashPassword(password),
+    });
+    this.logger.log(`Created admin account ${email}`);
+  }
+
+  /**
+   * Stuck cases for the admin dashboard demo (contract 6.8). Careful with
+   * /stats/corridor: only DELIVERED requests move the price numbers, and the
+   * in-progress trip below carries ~52% occupancy so the pitch numbers
+   * (≈128 vs 250 SYP/kg, ≈52%) stay where they were.
+   *
+   * One in-progress trip covers three stuck metrics at once: it departed
+   * more than 24 h ago (tripsInProgressOver24h), still has an accepted
+   * request (acceptedOnDepartedTrips) and that request is inside the
+   * 5-wrong-code lock (lockedDeliveries, window starts at seed time).
+   */
+  private async seedStuckCases(
+    user: Record<DemoUserKey, Types.ObjectId>,
+    city: Record<CorridorCityName, Types.ObjectId>,
+    truck: { _id: Types.ObjectId; capacityKg: number },
+  ): Promise<{ loads: number; requests: number }> {
+    // Trip S: driver 1's truck left Latakia for Damascus ~30 h ago and never
+    // arrived. 6 stops → 5 segments; the accepted request below covers all
+    // of them at 780/1500 kg ≈ 52% occupancy, matching the corridor average.
+    const departed = new Date(Date.now() - 30 * 3_600_000);
+    const hours = (h: number) => new Date(departed.getTime() + h * 3_600_000);
+    const stuckTrip = await this.createTrip({
+      driverId: user.driver1,
+      truck,
+      pricePerKg: 140,
+      status: TripStatus.IN_PROGRESS,
+      stops: [
+        [city.Latakia, hours(0)],
+        [city.Jableh, hours(0.5)],
+        [city.Baniyas, hours(1)],
+        [city.Tartus, hours(1.5)],
+        [city.Homs, hours(3)],
+        [city.Damascus, hours(5)],
+      ],
+    });
+
+    const stuckLoad = await this.loads.create({
+      ownerId: user.shipper2,
+      productType: 'olive oil',
+      weightKg: 780,
+      pickupCityId: city.Latakia,
+      dropoffCityId: city.Damascus,
+      readyTime: hours(-1),
+      status: LoadStatus.MATCHED,
+    });
+    const stuckPickup = stuckTrip.stops[0]!;
+    const stuckDropoff = stuckTrip.stops[5]!;
+    const stuckRequest = await this.requests.create({
+      loadId: stuckLoad._id,
+      tripId: stuckTrip._id,
+      shipperId: user.shipper2,
+      driverId: user.driver1,
+      pickupStopId: stuckPickup._id,
+      dropoffStopId: stuckDropoff._id,
+      pickupOrder: stuckPickup.order,
+      dropoffOrder: stuckDropoff.order,
+      productType: stuckLoad.productType,
+      weightKg: stuckLoad.weightKg,
+      pricePerKg: stuckTrip.pricePerKg,
+      totalPrice: stuckTrip.pricePerKg * stuckLoad.weightKg,
+      status: RequestStatus.ACCEPTED,
+      deliveryCode: generateDeliveryCode(),
+      acceptedAt: hours(0.2),
+      // Locked: 5 wrong codes inside the current 15-minute window.
+      deliveryAttempts: 5,
+      deliveryAttemptsWindowStart: new Date(),
+    });
+    stuckLoad.activeRequestId = stuckRequest._id;
+    await stuckLoad.save();
+
+    // A duplicated open load (same shipper, same corridor, same goods) —
+    // the classic "shipper submitted the form twice" case for admins.
+    const duplicate = {
+      ownerId: user.shipper1,
+      productType: 'onions',
+      weightKg: 400,
+      pickupCityId: city.Tartus,
+      dropoffCityId: city.Homs,
+      readyTime: hours(20),
+      notes: 'same shipment entered twice',
+    };
+    await this.loads.create([duplicate, { ...duplicate }]);
+
+    // An open load nobody has touched for over a week.
+    const oldLoad = await this.loads.create({
+      ownerId: user.shipper2,
+      productType: 'barley',
+      weightKg: 600,
+      pickupCityId: city.Latakia,
+      dropoffCityId: city.Tartus,
+      readyTime: hours(20),
+      notes: null,
+    });
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3_600_000);
+    await this.loads
+      .updateOne(
+        { _id: oldLoad._id },
+        { $set: { createdAt: eightDaysAgo, updatedAt: eightDaysAgo } },
+      )
+      .exec();
+
+    return { loads: 4, requests: 1 };
   }
 
   /**
@@ -342,6 +489,9 @@ export class DemoSeeder {
         [0, 'shipper1', 'driver1', 5, 'وصلت الحمضيات بوقتها'],
         [1, 'shipper2', 'driver1', 4, null],
         [5, 'shipper2', 'driver2', 5, 'البراد ممتاز'],
+        // Extra rating on shipment 4 so the admin demo has one it can delete
+        // (DELETE /admin/ratings/:id recomputes ratingAvg/ratingCount).
+        [4, 'shipper1', 'driver1', 4, 'تسليم سريع'],
         [0, 'driver1', 'shipper1', 5, null],
         [1, 'driver1', 'shipper2', 5, null],
       ];
