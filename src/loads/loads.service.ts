@@ -22,7 +22,7 @@ import { Load, type LoadDocument } from '../database/schemas/load.schema.js';
 import { TransportRequest } from '../database/schemas/request.schema.js';
 import { Trip, type TripDocument } from '../database/schemas/trip.schema.js';
 import { Truck, type TruckDocument } from '../database/schemas/truck.schema.js';
-import { User, type UserDocument } from '../users/schemas/user.schema.js';
+import { User, UserRole, type UserDocument } from '../users/schemas/user.schema.js';
 import { CreateLoadDto } from './dto/create-load.dto.js';
 
 export interface LoadResponse {
@@ -104,6 +104,65 @@ export class LoadsService {
   async findOne(ownerId: string, id: string): Promise<LoadResponse> {
     const load = await this.findOwnedLoad(ownerId, id);
     return (await this.serializeLoads([load]))[0]!;
+  }
+
+  /**
+   * Contract 5.5 `POST /loads/:id/cancel`. Shared with the admin module
+   * (5.11): admins pass `role: UserRole.ADMIN` to skip the ownership check.
+   * One guarded write — `{ status: 'open', activeRequestId: null }` — so a
+   * concurrent `POST /requests` either wins the load first (we get
+   * LOAD_HAS_ACTIVE_REQUEST) or loses to us (it gets the same error).
+   */
+  async cancelLoad(
+    loadId: string,
+    actor: { id: string; role: UserRole },
+  ): Promise<LoadResponse> {
+    const objectId = toObjectId(loadId);
+    const load = await this.loads.findById(objectId).exec();
+    if (!load) {
+      throw businessError(
+        HttpStatus.NOT_FOUND,
+        ErrorCode.LOAD_NOT_FOUND,
+        'Load not found',
+      );
+    }
+    if (actor.role !== UserRole.ADMIN && load.ownerId.toString() !== actor.id) {
+      throw businessError(
+        HttpStatus.FORBIDDEN,
+        ErrorCode.LOAD_NOT_YOURS,
+        'Load does not belong to you',
+      );
+    }
+
+    const result = await this.loads
+      .updateOne(
+        {
+          _id: load._id,
+          status: LoadStatus.OPEN,
+          activeRequestId: null,
+        },
+        { $set: { status: LoadStatus.CANCELLED } },
+      )
+      .exec();
+
+    if (result.modifiedCount !== 1) {
+      const fresh = await this.loads.findById(objectId).exec();
+      if (fresh?.status === LoadStatus.OPEN && fresh.activeRequestId) {
+        throw businessError(
+          HttpStatus.CONFLICT,
+          ErrorCode.LOAD_HAS_ACTIVE_REQUEST,
+          'Load has an active request',
+        );
+      }
+      throw businessError(
+        HttpStatus.CONFLICT,
+        ErrorCode.INVALID_STATUS_TRANSITION,
+        'Only an open load with no active request can be cancelled',
+      );
+    }
+
+    const cancelled = await this.loads.findById(objectId).exec();
+    return (await this.serializeLoads(cancelled ? [cancelled] : []))[0]!;
   }
 
   async findMatches(ownerId: string, id: string): Promise<MatchResponse[]> {

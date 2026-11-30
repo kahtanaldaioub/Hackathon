@@ -51,6 +51,7 @@ describe('AppController (e2e)', () => {
       findById: vi.fn().mockImplementation(() =>
         userQuery({ role: 'admin', isActive: true }),
       ),
+      find: vi.fn().mockImplementation(() => userQuery([])),
     };
     const connection = {
       readyState: 1,
@@ -85,10 +86,17 @@ describe('AppController (e2e)', () => {
     moduleBuilder
       .overrideProvider(getModelToken(City.name))
       .useValue(cityModel);
+    const loadModel = {
+      findById: vi.fn(),
+      updateOne: vi.fn(),
+      find: vi.fn().mockImplementation(() => ({
+        sort: vi.fn().mockReturnThis(),
+        exec: vi.fn().mockResolvedValue([]),
+      })),
+    };
     for (const name of [
       Truck.name,
       Trip.name,
-      Load.name,
       TransportRequest.name,
       Rating.name,
       AuditLog.name,
@@ -96,6 +104,9 @@ describe('AppController (e2e)', () => {
     ]) {
       moduleBuilder.overrideProvider(getModelToken(name)).useValue({});
     }
+    moduleBuilder
+      .overrideProvider(getModelToken(Load.name))
+      .useValue(loadModel);
 
     const moduleFixture: TestingModule = await moduleBuilder.compile();
     app = moduleFixture.createNestApplication();
@@ -352,15 +363,151 @@ describe('AppController (e2e)', () => {
     expect(response.body).not.toHaveProperty('isActive');
   });
 
+  function mockLoadDoc(overrides: Record<string, unknown> = {}) {
+    const loadId = new Types.ObjectId();
+    const ownerId = new Types.ObjectId();
+    const status = (overrides.status as string) ?? 'open';
+    const pickupCityId = new Types.ObjectId();
+    const dropoffCityId = new Types.ObjectId();
+    return {
+      _id: loadId,
+      ownerId,
+      pickupCityId,
+      dropoffCityId,
+      status,
+      activeRequestId: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      toJSON() {
+        return {
+          id: loadId.toString(),
+          status,
+          productType: 'tomatoes',
+          weightKg: 100,
+          pickupCityId: pickupCityId.toString(),
+          dropoffCityId: dropoffCityId.toString(),
+          readyTime: new Date().toISOString(),
+          notes: null,
+          activeRequestId: null,
+        };
+      },
+      ...overrides,
+    };
+  }
+
+  function stubLoadModel(doc: unknown, modifiedCount = 1) {
+    const loadModel = app.get<{
+      findById: ReturnType<typeof vi.fn>;
+      updateOne: ReturnType<typeof vi.fn>;
+      find: ReturnType<typeof vi.fn>;
+    }>(getModelToken(Load.name));
+    loadModel.findById.mockImplementation(() => ({
+      exec: vi.fn().mockResolvedValue(doc),
+    }));
+    loadModel.updateOne.mockImplementation(() => ({
+      exec: vi.fn().mockResolvedValue({ modifiedCount }),
+    }));
+    return loadModel;
+  }
+
+  it('cancels an open load owned by the shipper', async () => {
+    const doc = mockLoadDoc();
+    const cancelledDoc = {
+      ...doc,
+      status: 'cancelled',
+      toJSON: () => ({ ...doc.toJSON(), status: 'cancelled' }),
+    };
+    const loadModel = app.get<{
+      findById: ReturnType<typeof vi.fn>;
+      updateOne: ReturnType<typeof vi.fn>;
+    }>(getModelToken(Load.name));
+    loadModel.findById
+      .mockReturnValueOnce({ exec: vi.fn().mockResolvedValue(doc) })
+      .mockReturnValue({ exec: vi.fn().mockResolvedValue(cancelledDoc) });
+    loadModel.updateOne.mockReturnValue({
+      exec: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+    });
+    // serializeLoads reads city._id/name; the shared cities fixture uses
+    // id/nameEn for the public /cities endpoint.
+    app.get<{ find: ReturnType<typeof vi.fn> }>(getModelToken(City.name)).find
+      .mockImplementation(() => ({
+        exec: vi.fn().mockResolvedValue([
+          { _id: new Types.ObjectId(), name: 'Test City' },
+        ]),
+      }));
+    const token = await createAccessToken(
+      UserRole.SHIPPER,
+      doc.ownerId.toString(),
+    );
+
+    const response = await request(app.getHttpServer())
+      .post(`/api/loads/${doc._id.toString()}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    expect(response.body.status).toBe('cancelled');
+    expect(loadModel.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'open', activeRequestId: null }),
+      { $set: { status: 'cancelled' } },
+    );
+  });
+
+  it('rejects cancelling another user\'s load', async () => {
+    stubLoadModel(mockLoadDoc());
+    const token = await createAccessToken(UserRole.SHIPPER);
+
+    const response = await request(app.getHttpServer())
+      .post(`/api/loads/${new Types.ObjectId().toString()}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(403);
+
+    expect(response.body.code).toBe('LOAD_NOT_YOURS');
+  });
+
+  it('returns LOAD_HAS_ACTIVE_REQUEST for an open load with a request', async () => {
+    const doc = mockLoadDoc({ activeRequestId: new Types.ObjectId() });
+    stubLoadModel(doc, 0);
+    const token = await createAccessToken(
+      UserRole.SHIPPER,
+      doc.ownerId.toString(),
+    );
+
+    const response = await request(app.getHttpServer())
+      .post(`/api/loads/${doc._id.toString()}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+
+    expect(response.body.code).toBe('LOAD_HAS_ACTIVE_REQUEST');
+  });
+
+  it('returns INVALID_STATUS_TRANSITION for a matched load', async () => {
+    const doc = mockLoadDoc({ status: 'matched' });
+    stubLoadModel(doc, 0);
+    const token = await createAccessToken(
+      UserRole.SHIPPER,
+      doc.ownerId.toString(),
+    );
+
+    const response = await request(app.getHttpServer())
+      .post(`/api/loads/${doc._id.toString()}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+
+    expect(response.body.code).toBe('INVALID_STATUS_TRANSITION');
+  });
+
   afterEach(async () => {
     await app.close();
     vi.unstubAllEnvs();
   });
 
-  async function createAccessToken(role: UserRole): Promise<string> {
+  async function createAccessToken(
+    role: UserRole,
+    sub = new Types.ObjectId().toString(),
+  ): Promise<string> {
     return app.get(JwtService).signAsync(
       {
-        sub: new Types.ObjectId().toString(),
+        sub,
         email: 'admin@localhost',
         role,
         tokenType: 'access',
